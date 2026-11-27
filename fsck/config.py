@@ -1,0 +1,150 @@
+"""Every setting and game constant, in one place.
+
+Settings come from environment variables. On the game Sprite, setup writes
+them to ~/.fsck/env; this module loads that file, and real environment
+variables take precedence over it.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+from dataclasses import dataclass
+from pathlib import Path
+
+ENV_FILE = Path(os.environ.get("FSCK_ENV_FILE", Path.home() / ".fsck" / "env"))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# ---------------------------------------------------------------- the world
+
+REPORTER_SOURCE = REPO_ROOT / "world" / "reporter.sh"
+REPORTER_PATH = "/opt/fsck/reporter.sh"  # installed on the world Sprite
+
+VAULT_DIR = "/etc"
+# The world has no /etc/crontab (the spec's third file), so /etc/group
+# replaces it. All three are plain text that only our own commands change.
+VAULT_FILES = ("passwd", "fstab", "group")
+
+# Virtual filesystems: read for process data, never shown as rooms.
+UNRENDERED_ROOTS = ("/proc", "/sys", "/dev")
+MAX_DEPTH = 4  # "/" is depth 0, "/etc" depth 1
+
+# The world's dynamic linker. Truncating it is the crash ("the brick"):
+# every program stops starting at once, and only a restore fixes it.
+LINKER_PATH = "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+
+# ---------------------------------------------------------------- screen
+
+# Screen layout in an 80x24 terminal (the spec's 60x24 room leaves no space
+# for anything else, and the player needs a real terminal history):
+#   1 status line, 13-row room + 20-column side panel, 9-row terminal pane
+#   showing every command and its output, 1 command bar = 24 rows.
+TERMINAL_COLS = 80
+TERMINAL_ROWS = 24
+GRID_COLS = 60
+GRID_ROWS = 13
+TERMINAL_PANE_ROWS = 9
+PANEL_COLS = TERMINAL_COLS - GRID_COLS
+DOOR_CAP = 8
+FILE_CAP = 12
+REPORTER_ENTRY_CAP = 500  # rooms with more entries are reported as truncated
+
+# ---------------------------------------------------------------- timing
+
+TICK_S = 0.5               # local movement
+WORLD_READ_S = 1.0         # reporter run, doubles as the heartbeat
+HEARTBEAT_TIMEOUT_S = 3.0
+HEARTBEAT_MISSES = 2       # misses in a row that mean "world down"
+
+# ---------------------------------------------------------------- the run
+
+ROUNDS = 10
+LIVES = 3
+FILES_LOST_FOR_CRASH = 3
+ROUND_GRACE_S = 2.0        # judged this long after the deadline
+CHECKPOINTS_KEPT = 2
+
+
+@dataclass(frozen=True)
+class Difficulty:
+    round: int
+    time_limit_s: int
+    threats: int
+    decoys: int
+    techniques: tuple[str, ...]
+    hint_level: int  # 3 = names technique and place, 2 = place only, 1 = only urgency
+
+
+_BASE = ("hidden_clue",)
+_ALL = ("hidden_clue", "decoys", "busy_directory", "permission_sabotage", "disguise", "false_clue")
+
+DIFFICULTY: tuple[Difficulty, ...] = (
+    Difficulty(1, 25, 1, 0, _BASE, 3),
+    Difficulty(2, 23, 1, 2, _ALL[:2], 3),
+    Difficulty(3, 21, 1, 3, _ALL[:3], 3),
+    Difficulty(4, 19, 2, 3, _ALL[:4], 2),
+    Difficulty(5, 17, 2, 4, _ALL[:5], 2),
+    Difficulty(6, 15, 2, 5, _ALL, 2),
+    Difficulty(7, 13, 2, 6, _ALL, 2),
+    Difficulty(8, 12, 3, 6, _ALL, 1),
+    Difficulty(9, 12, 3, 7, _ALL, 1),
+    Difficulty(10, 12, 3, 8, _ALL, 1),
+)
+assert len(DIFFICULTY) == ROUNDS and [d.round for d in DIFFICULTY] == list(range(1, ROUNDS + 1))
+
+
+def difficulty(round_number: int) -> Difficulty:
+    return DIFFICULTY[round_number - 1]
+
+
+# ---------------------------------------------------------------- settings
+
+
+def _load_env_file(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    values = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, raw = line.split("=", 1)
+        parts = shlex.split(raw) if raw else [""]
+        values[key.strip()] = parts[0] if parts else ""
+    return values
+
+
+@dataclass(frozen=True)
+class Settings:
+    sprite_token: str
+    game_sprite: str
+    world_sprite: str
+    connector_id: str
+    model: str
+    rebuild_after_s: float
+
+    @property
+    def gateway_url(self) -> str:
+        return f"https://api.sprites.dev/v1/gateway/openrouter/{self.connector_id}/v1/chat/completions"
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+def load_settings() -> Settings:
+    env = {**_load_env_file(ENV_FILE), **os.environ}
+    token = env.get("SPRITE_TOKEN", "").strip()
+    if not token:
+        raise ConfigError(
+            f"SPRITE_TOKEN is not set. On the game Sprite it comes from {ENV_FILE}; "
+            "run scripts/up.sh on your machine to write it."
+        )
+    return Settings(
+        sprite_token=token,
+        game_sprite=env.get("FSCK_GAME_SPRITE", "fsck-game"),
+        world_sprite=env.get("FSCK_WORLD_SPRITE", "fsck-world"),
+        connector_id=env.get("FSCK_CONNECTOR_ID", ""),
+        model=env.get("FSCK_MODEL", "meta-llama/llama-3.1-8b-instruct"),
+        rebuild_after_s=float(env.get("FSCK_REBUILD_AFTER_S", "45")),
+    )

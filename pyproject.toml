@@ -1,0 +1,40 @@
+[project]
+name = "fsck-game"
+version = "0.1.0"
+description = "Defend a real Linux machine from an AI that is trying to destroy it, and learn bash doing it."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "httpx",
+    "sprites-py",
+    "textual",
+]
+
+[project.scripts]
+fsck-game = "fsck.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["fsck"]
+
+[tool.uv]
+# Supply-chain window from the spec: nothing released in the 7 days
+# before the build date. Move this date forward deliberately, never remove it.
+exclude-newer = "2026-11-20T00:00:00Z"
+
+[tool.pytest.ini_options]
+markers = [
+    "live: needs the real world Sprite; run on the game Sprite",
+]
+addopts = "-m 'not live'"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

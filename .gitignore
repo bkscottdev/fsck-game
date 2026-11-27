@@ -1,0 +1,13 @@
+.*
+
+__pycache__/
+
+.claude
+
+.env*
+
+!.env.example
+!.gitignore
+!.githooks/
+!.github/
+!.dockerignore
