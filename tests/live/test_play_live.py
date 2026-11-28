@@ -34,7 +34,7 @@ async def test_round_one_is_won_by_reading_the_clue_and_killing_in_the_room(app)
     async with app.run_test(size=(80, 24)) as pilot:
         await wait_for_threats(pilot, app)
         pid = app.engine.challenge.pids["THREAT_1"]
-        assert any(line.startswith("Init: ") for line in term_text(app))          # the hint was given
+        await until(pilot, lambda: any(l.startswith("Init: ") for l in term_text(app)), 30)   # Init's opening hint
         assert "/etc" in app._threat_rooms()
 
         await type_command(pilot, app, f"kill {pid}")                            # from / : refused

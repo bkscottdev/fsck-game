@@ -177,7 +177,8 @@ from fsck.rules import kill_refusal, kill_targets
 
 
 def _p(pid, comm, tree):
-    return Proc(pid=pid, ppid=0, comm=comm, state="S", uid=0, cwd=None, tree=tree, args=comm)
+    args = f"/bin/bash /opt/fsck/bin/{comm} 9c1e" if tree == "fsck-launcher" else comm
+    return Proc(pid=pid, ppid=0, comm=comm, state="S", uid=0, cwd=None, tree=tree, args=args)
 
 
 PROCS = (_p(1, "tini", "tini"), _p(2, "tail", "tini"), _p(50, "sleep", "fsck-launcher"), _p(60, "bash", "sudo"))
@@ -215,3 +216,11 @@ def test_every_command_has_a_spell_book_page():
         page = manual_page(name)
         assert rule.page and page[0].startswith(name)
     assert manual_page("vim") is None
+
+
+
+def test_the_launchers_own_processes_cannot_be_killed():
+    job = Proc(pid=70, ppid=69, comm="bash", state="S", uid=0, cwd="/", tree="fsck-launcher",
+               args="bash /opt/fsck/run/abcd.sh")
+    assert "fsck itself" in kill_refusal([70], (job,))
+    assert job.is_plumbing and not job.is_attack

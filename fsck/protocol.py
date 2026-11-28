@@ -54,10 +54,11 @@ class Proc:
 
     @property
     def is_attack(self) -> bool:
-        """Started by a challenge: a threat, guardian, warden or decoy. They run
-        /opt/fsck/bin/<name>; when a guardian dies its threat is adopted by
-        PID 1, so the program is checked as well as the tree."""
-        return self.tree == LAUNCHER_TREE or RUNNER_DIR in self.args
+        """A threat, guardian, warden or decoy: they all run /opt/fsck/bin/<name>.
+        Checked by program, not by tree: an orphaned threat is adopted by PID 1.
+        The launcher's own processes (its sudo and the job script) are fsck's
+        machinery, not something the player can act on."""
+        return RUNNER_DIR in self.args
 
     @property
     def is_plumbing(self) -> bool:

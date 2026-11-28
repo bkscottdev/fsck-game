@@ -1,5 +1,6 @@
 """Rounds, judging, lives and crashes, against a pretend world. Run locally."""
 
+import asyncio
 import json
 from dataclasses import dataclass, field
 
@@ -265,7 +266,8 @@ async def test_run_waits_for_the_player_after_a_crash():
 
     engine.after_crash = player_reads_the_screen
     await engine.play_round()
-    assert order and order[0][1][-1] == "restored"      # waited after the world was back
+    seen = order[0][1]
+    assert "restored" in seen and seen[-1] == "init"   # waited after the world was back and Init said so
 
 
 async def test_attack_that_fails_to_start_replays_the_round_without_penalty():
@@ -304,3 +306,70 @@ async def test_threats_lost_with_a_dropped_connection_replay_the_round():
     await engine.play_round()
     assert engine.state.round == 1 and engine.state.rounds_cleared == 0 and engine.state.lives == config.LIVES
     assert any(k == "relaunch" for k, _ in events) and not any(k == "held" for k, _ in events)
+
+
+async def test_init_reacts_to_what_happens_in_the_round():
+    import types
+    backend = FakeBackend()
+
+    def procs(raw, keep):
+        raw["procs"] = [p for p in raw["procs"] if "/opt/fsck/bin/" not in p["args"]]
+        for pid, name, tok in keep:
+            raw["procs"].append({"pid": pid, "ppid": 1, "comm": name, "state": "S", "uid": 0, "cwd": "/etc",
+                                 "tree": "fsck-launcher", "args": f"/bin/bash /opt/fsck/bin/{name} {tok}"})
+
+    class Watched(ScriptedChallenge):
+        job = types.SimpleNamespace(target_of={"aaaa": "fstab"}, threat_tokens={"aaaa"}, all_tokens={"aaaa", "bbbb"})
+
+        def token_of(self, p):
+            tok = p.args.rsplit(" ", 1)[-1]
+            return tok if p.is_attack and tok in self.job.all_tokens else None
+
+        def kind_of(self, tok):
+            return "threat" if tok == "aaaa" else "decoy"
+
+        def secrets(self):
+            return set(), set()
+
+        def alive(self, report):
+            return any(self.token_of(p) == "aaaa" for p in report.procs)
+
+    ch = Watched(time_limit_s=30, on_launch=lambda: edit_report(
+        backend, lambda raw: procs(raw, [(901, "biter", "aaaa"), (902, "idler", "bbbb")])))
+    engine, _, events, clock = make_engine(ch, backend)
+    # One step per pause: intermission, launch delay, then the round's reads.
+    steps = iter([lambda: None, lambda: None, lambda: None,                                     # first read sees both
+                  lambda: edit_report(backend, lambda raw: procs(raw, [(901, "biter", "aaaa")])),   # decoy killed
+                  lambda: edit_report(backend, lambda raw: procs(raw, []))])                         # threat killed
+    original = clock.sleep
+
+    async def sleep(seconds):
+        await original(seconds)
+        next(steps, lambda: None)()
+        await asyncio.sleep(0)
+
+    engine.sleep = sleep
+    await engine.play_round()
+    for _ in range(20):
+        await asyncio.sleep(0)
+    said = [m for k, m in events if k == "init"]
+    assert any("harmless" in m for m in said), said
+    assert any("That was the last" in m for m in said), said
+    assert any(m.startswith("Init: Something new stands in /etc") for m in said), said
+
+
+
+async def test_round_ends_with_agent_then_init_in_order_before_moving_on():
+    ch = ScriptedChallenge()
+    engine, _, events, _ = make_engine(ch)
+
+    async def slow_agent(event, **ctx):
+        await asyncio.sleep(0.05)          # slower than Init: order must still hold
+        return "You got lucky."
+
+    engine.agent_voice = slow_agent
+    await engine.play_round()
+    kinds = [(k, m) for k, m in events]
+    held = kinds.index(("held", "Round 1: the vault held."))
+    assert kinds[held + 1] == ("taunt", "agent: You got lucky.")
+    assert kinds[held + 2][0] == "init"                 # all shown before play_round returned

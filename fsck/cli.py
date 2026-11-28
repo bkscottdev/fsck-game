@@ -14,10 +14,11 @@ def main() -> None:
     from fsck import config
     from fsck.controller import connect
     from fsck.engine import load_progress
+    from fsck.narrator import Narrator
     from fsck.render import FsckApp
     import os
 
-    from fsck.antagonist import make_antagonist
+    from fsck.antagonist import make_antagonist, parting_words
     from fsck.challenge import make_from_cache
     from fsck.stand_in import make_stand_in
 
@@ -47,7 +48,9 @@ def main() -> None:
                                    on_note=lambda text: app.note(f"({text}; this round uses a prepared challenge)"))
 
         app = FsckApp(lambda: connect(settings), make_challenge=challenges, state=state,
-                      challenges_need_controller=True, lessons=not args.no_lessons)
+                      challenges_need_controller=True, lessons=not args.no_lessons,
+                      narrator=Narrator(settings),
+                      agent_voice=lambda event, **ctx: parting_words(settings, **ctx))
         app.run()
 
 

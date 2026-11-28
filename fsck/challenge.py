@@ -319,7 +319,7 @@ def build_job(spec: Spec, time_limit_s: float, job_id: str | None = None, seed: 
         return f"{rnd.getrandbits(16):04x}"
 
     q = shlex.quote
-    lines = ["#!/bin/bash", f"# fsck challenge job {job_id}", "set -u", "umask 022",
+    lines = ["#!/bin/bash", f"# fsck challenge job {job_id}", "set -u", "umask 022", "cd /",
              f"D=$((EPOCHSECONDS + {int(round(time_limit_s))}))",
              f"mkdir -p {RUN_DIR} {BIN_DIR} {LAIR_ROOT} && chmod 700 {RUN_DIR}"]
     names = sorted({t.name for t in spec.threats} | {d.name for d in spec.decoys}
@@ -412,6 +412,25 @@ class LaunchedChallenge:
     @property
     def hint(self) -> str:
         return self.spec.hint
+
+    def token_of(self, proc) -> str | None:
+        if self.job is None or not proc.is_attack:
+            return None
+        tok = proc.args.rsplit(" ", 1)[-1]
+        return tok if tok in self.job.all_tokens else None
+
+    def kind_of(self, token: str) -> str:
+        """threat, guard or decoy."""
+        if token in self.job.target_of:
+            return "threat"
+        return "guard" if token in self.job.threat_tokens else "decoy"
+
+    def secrets(self) -> tuple[set[str], set[str]]:
+        """What a hint must never name: the clue files and the wardens' signals."""
+        import posixpath
+        names = {posixpath.basename(p) for p in (self.job.clue_paths if self.job else [])}
+        signals = {t.signal for t in self.spec.threats if t.guard == "warden" and t.signal}
+        return names, signals
 
     def target_of(self, proc) -> str | None:
         """The vault file a threat process is after (None for decoys and guards)."""

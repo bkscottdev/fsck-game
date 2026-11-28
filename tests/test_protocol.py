@@ -25,7 +25,7 @@ GOOD = {
         {"pid": 1, "ppid": 0, "comm": "tini", "state": "S", "uid": 1001, "cwd": None,
          "tree": "tini", "args": "/.pilot/tini -- tail -f /dev/null"},
         {"pid": 97, "ppid": 95, "comm": "sleep", "state": "S", "uid": 0, "cwd": "/etc",
-         "tree": "fsck-launcher", "args": "sleep 25"},
+         "tree": "fsck-launcher", "args": "/bin/bash /opt/fsck/bin/sleep 9c1e"},
         {"pid": 120, "ppid": 0, "comm": "bash", "state": "S", "uid": 1001, "cwd": None,
          "tree": "bash", "args": "bash -c reporter"},
     ],

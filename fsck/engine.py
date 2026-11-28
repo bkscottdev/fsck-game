@@ -173,6 +173,15 @@ Event = Callable[[str, str], None]   # (kind, message)
 # ---------------------------------------------------------------- the loop
 
 
+@dataclass
+class _Watch:
+    """What Init has noticed so far this round."""
+    obs: object | None = None
+    alive: dict = field(default_factory=dict)   # token -> threat/guard/decoy
+    stopped: int = 0
+    midway: bool = False
+
+
 class LaunchFailed(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -205,6 +214,13 @@ class Engine:
     deadline: float | None = None
     threat_pids: set[int] = field(default_factory=set)
     phase: str = "starting"
+
+    # Init's voice (fsck.narrator); None = ready-made sentences only.
+    narrator: object | None = None
+    # The agent's own last words after a round (fsck.antagonist.parting_words).
+    agent_voice: Callable[..., Awaitable[str]] | None = None
+    _voices: asyncio.Queue | None = None
+    _voice_task: asyncio.Task | None = None
 
     # Lessons (fsck.lessons): untimed, driven by what the player does.
     lessons_on: bool = True
@@ -240,6 +256,91 @@ class Engine:
         else:
             self.on_event("over", f"No lives left. Run over. Score: {self._score()}.")
         return self.state
+
+    # -- Init
+
+    # Init and the agent speak through one queue: each line is written in the
+    # background (the round never waits for a model) but shown strictly in the
+    # order it was asked for. At the end of a round the engine waits for the
+    # queue to empty, so a round's last words never land after the next lesson.
+
+    def __post_init__(self) -> None:
+        if self.agent_voice is None:
+            from fsck.antagonist import parting_words
+            self.agent_voice = lambda event, **ctx: parting_words(None, **ctx)
+
+    def init_says(self, event: str, **ctx) -> None:
+        self._speak("init", event, ctx)
+
+    def agent_says(self, event: str, **ctx) -> None:
+        self._speak("agent", event, ctx)
+
+    def _speak(self, voice: str, event: str, ctx: dict) -> None:
+        if self._voices is None:
+            self._voices = asyncio.Queue()
+            self._voice_task = asyncio.create_task(self._voice_loop())
+        self._voices.put_nowait((voice, event, ctx))
+
+    async def _voice_loop(self) -> None:
+        from fsck.narrator import Narrator
+
+        while True:
+            voice, event, ctx = await self._voices.get()
+            try:
+                if voice == "init":
+                    self.narrator = self.narrator or Narrator()
+                    self.on_event("init", f"Init: {await self.narrator.say(event, **ctx)}")
+                else:
+                    self.on_event("taunt", f"agent: {await self.agent_voice(event, **ctx)}")
+            except Exception:   # noqa: BLE001 - a voice must never stop the game
+                pass
+            finally:
+                self._voices.task_done()
+
+    async def voices_quiet(self, limit_s: float = 10.0) -> None:
+        """Wait until every queued line has been shown (or the limit passes)."""
+        if self._voices is not None:
+            try:
+                await asyncio.wait_for(self._voices.join(), limit_s)
+            except asyncio.TimeoutError:
+                pass
+
+    def _watch(self, challenge, watch, before, report, baseline, diff, started) -> None:
+        """Notice what Init should react to: the attack starting, a decoy or a
+        threat ending, half time with no progress."""
+        from fsck.narrator import observe
+
+        if not hasattr(challenge, "token_of") or report.procs is None:
+            return
+        hidden, signals = challenge.secrets()
+        common = dict(level=diff.hint_level, seconds_left=self.seconds_left(), report=report,
+                      hidden_names=hidden, signals=signals)
+        alive = {}
+        for p in report.procs:
+            tok = challenge.token_of(p)
+            if tok:
+                alive[tok] = challenge.kind_of(tok)
+        if watch.obs is None:
+            watch.obs = observe(before, report)
+            self.init_says("opening", obs=watch.obs, **common)
+        else:
+            for tok in set(watch.alive) - set(alive):
+                kind = watch.alive[tok]
+                if kind == "decoy":
+                    self.init_says("decoy", obs=watch.obs, **common)
+                elif kind == "threat":
+                    target = challenge.job.target_of.get(tok)
+                    damaged = bool(target and judge(baseline, report.vault, (target,)))
+                    if damaged:
+                        self.init_says("struck", obs=watch.obs, file=target, **common)
+                    else:
+                        watch.stopped += 1
+                        remaining = sum(1 for k in alive.values() if k == "threat")
+                        self.init_says("stopped", obs=watch.obs, remaining=remaining, **common)
+        watch.alive = alive
+        if not watch.midway and not watch.stopped and self.clock() - started >= challenge.time_limit_s / 2:
+            watch.midway = True
+            self.init_says("midway", obs=watch.obs, **common)
 
     # -- lessons
 
@@ -380,12 +481,12 @@ class Engine:
         self.on_event("challenge", f"Round {n}: {challenge.title}")
         if getattr(challenge, "taunt", ""):
             self.on_event("taunt", f"agent: {challenge.taunt}")
-        if getattr(challenge, "hint", ""):
-            self.on_event("hint", f"Init: {challenge.hint}")
 
         await self.sleep(challenge.launch_after_s)
+        before = report
         last = report
         pause = config.WORLD_READ_S
+        watch = _Watch()
         try:
             try:
                 self.threat_pids = await challenge.launch(self.shell)
@@ -394,6 +495,7 @@ class Engine:
                     raise CrashSignal(f"the world stopped answering ({exc})") from exc
                 raise LaunchFailed(str(exc)) from exc
             self.deadline = self.clock() + challenge.time_limit_s + config.ROUND_GRACE_S
+            started = self.clock()
             while self.clock() < self.deadline:
                 await self.sleep(pause)
                 report = await self._read_vault()
@@ -404,6 +506,7 @@ class Engine:
                     continue
                 pause = config.WORLD_READ_S
                 last = report
+                self._watch(challenge, watch, before, report, baseline, diff, started)
                 if challenge.alive(report) is False:
                     # Threats end three ways: killed, fired (a threat becomes its
                     # payload), or lost with a dropped connection. Judging the
@@ -422,8 +525,13 @@ class Engine:
             self.on_event("lost", f"Lost: {', '.join(lost)}. "
                                   f"{len(set(self.state.lost_since_crash) | set(lost))} of "
                                   f"{config.FILES_LOST_FOR_CRASH} lost files and the machine falls.")
+            self.agent_says("parting", held=False, files=", ".join(lost), title=challenge.title)
+            self.init_says("lost", files=", ".join(lost))
         else:
             self.on_event("held", f"Round {n}: the vault held.")
+            self.agent_says("parting", held=True, files="", title=challenge.title)
+            self.init_says("held")
+        await self.voices_quiet()
         if self.state.end_round(lost):
             await self._brick()
 
@@ -431,6 +539,7 @@ class Engine:
         """The final blow: truncate the dynamic linker so nothing can start."""
         self.phase = "falling"
         self.on_event("brick", "Too much is lost. The agent strikes at the machine itself.")
+        self.init_says("fell")
         await self.shell.run(f": > {config.LINKER_PATH}", cwd="/", who="agent", timeout=5)
         for _ in range(10):
             await self._read_vault()   # raises CrashSignal once the heartbeat fails
@@ -456,5 +565,7 @@ class Engine:
         self.state.crash(cause, outcome.value, lost_now)
         how = "restored from the round's checkpoint" if outcome is Recovery.RESTORED else "rebuilt from scratch"
         self.on_event("restored", f"The world is back ({how}). Lives left: {self.state.lives}.")
+        self.init_says("back", lives=self.state.lives)
+        await self.voices_quiet()
         if self.after_crash is not None:
             await self.after_crash()

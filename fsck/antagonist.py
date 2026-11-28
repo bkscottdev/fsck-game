@@ -31,7 +31,7 @@ from fsck.challenge import (
     Spec, cached, parse_spec, retarget, validate,
 )
 from fsck.lessons import TAUGHT_IN
-from fsck.llm import LLMError, chat_with_retries, json_from
+from fsck.llm import LLMError, chat, chat_with_retries, json_from
 
 
 TECHNIQUE_TEXT = {
@@ -272,3 +272,46 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+
+# ---------------------------------------------------------------- last words after a round
+
+PARTING_FALLBACK = {
+    True: "Enjoy it. The next one will not be so kind.",
+    False: "{files} is mine now. More will follow.",
+}
+
+
+async def parting_words(settings: config.Settings | None, *, held: bool, files: str = "", title: str = "") -> str:
+    """The agent's last line after a round, in character. Filtered like Init's."""
+    from fsck.narrator import hint_leak
+
+    fallback = PARTING_FALLBACK[held].format(files=files or "That file")
+    if settings is None:
+        return fallback
+    if held:
+        outcome = ("You LOST this round: the player stopped you and every vault file survived. "
+                   "Speak as a bitter loser who promises worse next time. "
+                   "Example: You were lucky this time. I will not make it so easy again.")
+    else:
+        outcome = (f"You WON this round: you destroyed {files}; the player failed to stop you. "
+                   f"Gloat about destroying {files}. "
+                   f"Example: {files.split(',')[0].strip()} is gone, and you were too slow to save it.")
+    messages = [
+        {"role": "system", "content": (
+            "You are the antagonist in fsck: an AI agent attacking a Linux machine that the player defends. "
+            "You are cold, clever and a little theatrical. A round has just ended. Write ONE sentence of 6 to 16 "
+            "words reacting to how it ended, speaking to the player. Never write a number, a command, a signal "
+            "or a file name other than the vault files named. No figures of speech that need decoding. "
+            'Answer as JSON: {"line": "..."}')},
+        {"role": "user", "content": f"Your challenge was called '{title}'. {outcome} Write your own line."},
+    ]
+    try:
+        reply = await chat(messages, settings=settings, timeout=8.0, temperature=0.9, max_tokens=80)
+        line = " ".join(str(json_from(reply.text).get("line", "")).split())
+    except Exception:   # noqa: BLE001 - last words must never stop the game
+        return fallback
+    if not line or len(line) > 160 or hint_leak(line, None, set(), set()):
+        return fallback
+    return line

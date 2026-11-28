@@ -88,7 +88,7 @@ PREVIEW_MAX_BYTES = 20_000
 
 EVENT_STYLE = {
     "lesson": "bold cyan", "teach": "bold gold1", "spell": "bold magenta",
-    "round": "bold cyan", "challenge": "bold red", "taunt": "red", "hint": "bold gold1", "relaunch": "dark_orange", "cleared": "green", "held": "bold green",
+    "round": "bold cyan", "challenge": "bold red", "taunt": "red", "hint": "bold gold1", "init": "bold gold1", "relaunch": "dark_orange", "cleared": "green", "held": "bold green",
     "lost": "bold red", "brick": "bold red", "crash": "bold red", "restored": "green",
     "won": "bold green", "over": "bold red",
 }
@@ -427,7 +427,7 @@ class FsckApp(App):
     def __init__(self, connect: Callable[[], tuple[Controller, object]],
                  make_challenge: MakeChallenge | Callable[[Controller], MakeChallenge] | None = None,
                  state: RunState | None = None, challenges_need_controller: bool = False,
-                 lessons: bool = True):
+                 lessons: bool = True, narrator=None, agent_voice=None):
         """connect() builds the controller and its API client. It is called on
         the app's own event loop, so the client lives and closes on it.
         make_challenge None = explore only, no rounds (used by screen tests)."""
@@ -436,6 +436,8 @@ class FsckApp(App):
         self._make_challenge = make_challenge
         self._challenges_need_controller = challenges_need_controller
         self._lessons = lessons
+        self._narrator = narrator
+        self._agent_voice = agent_voice
         self._start_state = state
         self.engine: Engine | None = None
         self.blocking: WaitScreen | None = None
@@ -507,7 +509,8 @@ class FsckApp(App):
             self.engine = Engine(self.controller, self.shell, make, start_practice=start_practice,
                                  on_event=self._on_event, state=self._start_state or RunState(),
                                  progress_path=config.PROGRESS_FILE, after_crash=self._wait_for_continue,
-                                 lessons_on=self._lessons)
+                                 lessons_on=self._lessons, narrator=self._narrator,
+                                 agent_voice=self._agent_voice)
             if not self._lessons:
                 self.engine.learn(sorted(ALL_SPELLS - set(self.engine.state.spells)))
             if hasattr(make, "prefetch"):

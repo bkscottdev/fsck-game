@@ -111,14 +111,14 @@ async def _launcher_process(world, tag: str) -> tuple[str, str]:
     fsck-launcher, the way threats are started. Returns (service, pid)."""
     svc = f"fsck-test-{tag}"
     d = f"/opt/fsck/{svc}"
-    body = f'#!/bin/bash\nsudo -n bash -c "cd /etc && exec -a {svc} sleep 300" &\nwait\n'
+    body = f'#!/bin/bash\nsudo -n bash -c "cd /etc && exec -a /opt/fsck/bin/{svc} sleep 300" &\nwait\n'
     await root(world, f"mkdir -p {d} && printf %s {shlex.quote(body)} > {d}/fsck-launcher "
                       f"&& chmod 755 {d}/fsck-launcher")
     await asyncio.to_thread(world.run, "bash", "-c",
                             f"sprite-env services create {svc} --cmd {d}/fsck-launcher --no-stream",
                             capture_output=True, timeout=30)
     for _ in range(20):
-        pid = (await root(world, f"pgrep -f '^{svc}' || true")).strip()
+        pid = (await root(world, f"pgrep -f '^/opt/fsck/bin/{svc}' || true")).strip()
         if pid:
             return svc, pid
         await asyncio.sleep(0.5)

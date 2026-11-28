@@ -169,7 +169,8 @@ def test_walls_block_except_at_doors():
 # ---------------------------------------------------------------- monsters
 
 def proc(pid, comm, cwd, tree="fsck-launcher"):
-    return Proc(pid=pid, ppid=1, comm=comm, state="S", uid=0, cwd=cwd, tree=tree, args=comm)
+    args = f"/bin/bash /opt/fsck/bin/{comm} 9c1e" if tree == "fsck-launcher" else comm
+    return Proc(pid=pid, ppid=1, comm=comm, state="S", uid=0, cwd=cwd, tree=tree, args=args)
 
 
 def test_monsters_are_processes_in_this_room_only():
