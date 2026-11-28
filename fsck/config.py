@@ -24,6 +24,7 @@ VAULT_DIR = "/etc"
 # The world has no /etc/crontab (the spec's third file), so /etc/group
 # replaces it. All three are plain text that only our own commands change.
 VAULT_FILES = ("passwd", "fstab", "group")
+PRISTINE_VAULT_DIR = "/opt/fsck/vault"  # clean copies; the engine reinstalls them after a crash
 
 # Virtual filesystems: read for process data, never shown as rooms.
 UNRENDERED_ROOTS = ("/proc", "/sys", "/dev")
@@ -55,6 +56,8 @@ TICK_S = 0.5               # local movement
 WORLD_READ_S = 1.0         # reporter run, doubles as the heartbeat
 HEARTBEAT_TIMEOUT_S = 3.0
 HEARTBEAT_MISSES = 2       # misses in a row that mean "world down"
+RECHECK_S = 0.25           # after a failed read, check again this soon
+WAKE_LIMIT_S = 60.0        # how long startup waits for a sleeping world to wake
 
 # ---------------------------------------------------------------- the run
 
@@ -63,6 +66,8 @@ LIVES = 3
 FILES_LOST_FOR_CRASH = 3
 ROUND_GRACE_S = 2.0        # judged this long after the deadline
 CHECKPOINTS_KEPT = 2
+INTERMISSION_S = 5.0       # pause between rounds
+PROGRESS_FILE = Path.home() / ".fsck" / "progress.json"   # on the game Sprite
 
 
 @dataclass(frozen=True)

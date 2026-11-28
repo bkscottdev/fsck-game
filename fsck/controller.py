@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import re
 import shlex
 import time
 from dataclasses import dataclass, field
@@ -60,13 +61,30 @@ class SpritesBackend:
         )
 
     async def checkpoint(self, comment: str = "") -> str:
-        for msg in await self._sprite.create_checkpoint(comment):
-            if msg.type == "error":
-                raise WorldUnreachable(f"checkpoint failed: {msg.error or msg.data}")
-        ids = [c.id for c in await self._sprite.list_checkpoints() if _is_version(c.id)]
-        if not ids:
-            raise WorldUnreachable("checkpoint reported success but none is listed")
-        return max(ids, key=lambda cid: int(cid[1:]))
+        # The API sometimes answers with HTTP 502 (seen on create and on list,
+        # most often just after the world wakes). Retry the whole step.
+        last: Exception | None = None
+        for attempt in range(4):
+            try:
+                found = None
+                for msg in await self._sprite.create_checkpoint(comment):
+                    if msg.type == "error":
+                        raise WorldUnreachable(f"checkpoint failed: {msg.error or msg.data}")
+                    found = found or checkpoint_id_in(msg.data or "")
+                if found:
+                    return found
+                # Listing checkpoints sometimes takes over 20 s, so it is only
+                # the fallback when the reply did not name the new checkpoint.
+                ids = [c.id for c in await self._sprite.list_checkpoints() if _is_version(c.id)]
+                if ids:
+                    return max(ids, key=lambda cid: int(cid[1:]))
+                last = WorldUnreachable("checkpoint reported success but none is listed")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last = exc
+            await asyncio.sleep(1.5 * (attempt + 1))
+        raise WorldUnreachable(f"checkpoint failed after 4 tries: {type(last).__name__}: {last}") from last
 
     async def restore(self, checkpoint_id: str, timeout: float = 60) -> None:
         try:
@@ -84,6 +102,15 @@ class SpritesBackend:
             raise WorldUnreachable(f"restore failed: {type(exc).__name__}: {exc}") from exc
 
 
+_CHECKPOINT_ID = re.compile(r"\bID: (v\d+)\b|\bCheckpoint (v\d+) created\b")
+
+
+def checkpoint_id_in(message: str) -> str | None:
+    """The new checkpoint's id from a creation message, e.g. "  ID: v45"."""
+    m = _CHECKPOINT_ID.search(message)
+    return (m.group(1) or m.group(2)) if m else None
+
+
 def _is_version(checkpoint_id: str) -> bool:
     # list_checkpoints() also returns "Current" (the live state); only vN restore.
     return checkpoint_id[:1] == "v" and checkpoint_id[1:].isdigit()
@@ -92,13 +119,21 @@ def _is_version(checkpoint_id: str) -> bool:
 # ---------------------------------------------------------------- heartbeat
 
 
+# A read that timed out or could not connect counts this much. Timeouts also
+# happen on a healthy world (measured: single 3 s timeouts right after a
+# restore and now and then later), while a broken world fails at once with an
+# error. So two definite failures, or four timeouts in a row, mean "down".
+TIMEOUT_WEIGHT = 0.5
+
+
 @dataclass
 class Heartbeat:
-    """Every world read is a heartbeat. `misses_for_down` misses in a row = down.
-    One good read resets the count."""
+    """Every world read is a heartbeat. Misses add up (a definite failure 1,
+    a timeout TIMEOUT_WEIGHT); `misses_for_down` means down. One good read
+    resets the count."""
 
-    misses_for_down: int = config.HEARTBEAT_MISSES
-    misses: int = 0
+    misses_for_down: float = config.HEARTBEAT_MISSES
+    misses: float = 0
     last_ok: float | None = None
     last_error: str = ""
 
@@ -107,8 +142,8 @@ class Heartbeat:
         self.last_ok = now
         self.last_error = ""
 
-    def miss(self, reason: str) -> None:
-        self.misses += 1
+    def miss(self, reason: str, weight: float = 1.0) -> None:
+        self.misses += weight
         self.last_error = reason
 
     @property
@@ -136,16 +171,17 @@ class Controller:
 
     # -- reading
 
-    async def read(self, room: str, *, with_vault: bool = True) -> Report | None:
+    async def read(self, room: str, *, with_vault: bool = True,
+                   timeout: float = config.HEARTBEAT_TIMEOUT_S) -> Report | None:
         """Read one room. Updates the heartbeat. Returns None when the read failed."""
         args = [room]
         if with_vault:
             args += [config.VAULT_DIR, *config.VAULT_FILES]
         script = f"bash {config.REPORTER_PATH} " + " ".join(shlex.quote(a) for a in args)
         try:
-            result = await self.backend.exec(script, timeout=config.HEARTBEAT_TIMEOUT_S)
+            result = await self.backend.exec(script, timeout=timeout)
         except WorldUnreachable as exc:
-            self.heartbeat.miss(str(exc))
+            self.heartbeat.miss(str(exc), TIMEOUT_WEIGHT)
             return None
         if not result.ok:
             # A reporter that cannot even start (linker or bash broken) exits non-zero.
@@ -158,6 +194,18 @@ class Controller:
             return None
         self.heartbeat.beat(self.clock())
         return report
+
+    async def wake(self, limit_s: float = config.WAKE_LIMIT_S) -> Report | None:
+        """Wait for a sleeping world to answer. Sprites sleep when idle and the
+        first command wakes them, which can take longer than a heartbeat allows.
+        Failures here do not count against the heartbeat."""
+        deadline = self.clock() + limit_s
+        while self.clock() < deadline:
+            report = await self.read("/", timeout=max(1.0, min(20.0, deadline - self.clock())))
+            if report is not None:
+                return report
+            await self.sleep(1.0)
+        return None
 
     # -- checkpoints
 
@@ -207,11 +255,14 @@ class Controller:
 def connect(settings: config.Settings | None = None) -> tuple[Controller, AsyncSpritesClient]:
     """Build the real controller. Caller closes the returned client."""
     settings = settings or config.load_settings()
-    client = AsyncSpritesClient(token=settings.sprite_token)
+    # control_mode keeps one connection to the world open and sends every
+    # command over it. Measured on 28 Nov: 0 of 60 reads missed (0.08 s each);
+    # opening a WebSocket per command missed 4 of 60, plain HTTP 8 of 60.
+    client = AsyncSpritesClient(token=settings.sprite_token, control_mode=True)
 
     async def rebuild() -> None:
         # provision uses the synchronous SDK; keep it off the game's event loop.
-        sync = SpritesClient(token=settings.sprite_token)
+        sync = provision.client(settings.sprite_token)
         try:
             await asyncio.to_thread(provision.rebuild_world, sync, settings.world_sprite)
         except Exception as exc:
@@ -236,6 +287,9 @@ async def _selftest(force_rebuild: bool) -> int:
         print(f"[{time.monotonic() - t0:6.2f}s] {msg}", flush=True)
 
     try:
+        if await controller.wake() is None:
+            say(f"FAIL: the world did not wake: {controller.heartbeat.last_error}")
+            return 1
         report = await controller.read(config.VAULT_DIR)
         if report is None:
             say(f"FAIL: cannot read the world: {controller.heartbeat.last_error}")

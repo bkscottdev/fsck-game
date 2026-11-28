@@ -8,7 +8,7 @@ import shlex
 import uuid
 
 import pytest
-from sprites import SpritesClient
+from fsck import provision
 
 from fsck import config
 from fsck.controller import connect
@@ -27,7 +27,7 @@ def app():
 @pytest.fixture(scope="module")
 def world():
     s = config.load_settings()
-    return SpritesClient(token=s.sprite_token).sprite(s.world_sprite)
+    return provision.client(s.sprite_token).sprite(s.world_sprite)
 
 
 async def root(world, script: str) -> str:

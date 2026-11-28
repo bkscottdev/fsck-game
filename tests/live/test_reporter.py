@@ -9,7 +9,7 @@ import time
 import uuid
 
 import pytest
-from sprites import SpritesClient
+from fsck import provision
 
 from fsck.config import REPORTER_PATH, VAULT_DIR, VAULT_FILES, load_settings
 from fsck.protocol import parse_report
@@ -20,7 +20,7 @@ pytestmark = pytest.mark.live
 @pytest.fixture(scope="module")
 def world():
     s = load_settings()
-    return SpritesClient(token=s.sprite_token).sprite(s.world_sprite)
+    return provision.client(s.sprite_token).sprite(s.world_sprite)
 
 
 def sh(world, script: str, timeout: float = 20) -> str:

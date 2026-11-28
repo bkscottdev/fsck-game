@@ -29,11 +29,24 @@ class ProvisionError(RuntimeError):
     pass
 
 
-def root(sprite, script: str, timeout: float = 600) -> str:
-    """Run a script as root on a Sprite and return stdout, or raise on failure."""
-    result = sprite.run(
-        "sudo", "-n", "bash", "-c", script, capture_output=True, timeout=timeout
-    )
+def client(token: str) -> SpritesClient:
+    """A client that keeps one connection open per Sprite (control mode).
+    Opening a new connection per command timed out on about 1 in 15 commands."""
+    return SpritesClient(token=token, control_mode=True)
+
+
+def root(sprite, script: str, timeout: float = 600, attempts: int = 5) -> str:
+    """Run a script as root on a Sprite and return stdout, or raise on failure.
+    Connection failures are retried: a Sprite that has just been created or
+    woken can refuse the first few commands."""
+    for attempt in range(attempts):
+        try:
+            result = sprite.run("sudo", "-n", "bash", "-c", script, capture_output=True, timeout=timeout)
+            break
+        except Exception:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(2 * (attempt + 1))
     if result.returncode != 0:
         err = (result.stderr or b"").decode(errors="replace").strip()
         raise ProvisionError(f"exit {result.returncode} on {sprite.name}: {script}\n{err}")
@@ -44,9 +57,16 @@ def install_reporter(sprite) -> None:
     """Copy world/reporter.sh from this checkout to REPORTER_PATH on the world."""
     from fsck.config import REPORTER_PATH, REPORTER_SOURCE
 
-    result = sprite.run("bash", "-c", 'printf %s "$HOME"', capture_output=True, timeout=30)
-    staging = f"{(result.stdout or b'').decode().strip()}/.fsck-reporter.sh"
-    sprite.filesystem("/").path(staging).write_text(REPORTER_SOURCE.read_text())
+    home = root(sprite, 'getent passwd "$SUDO_USER" | cut -d: -f6')
+    staging = f"{home}/.fsck-reporter.sh"
+    for attempt in range(4):   # the file API sometimes fails with an empty error; retry
+        try:
+            sprite.filesystem("/").path(staging).write_text(REPORTER_SOURCE.read_text())
+            break
+        except Exception:
+            if attempt == 3:
+                raise
+            time.sleep(2 * (attempt + 1))
     root(sprite, f"install -o root -g root -m 755 {shlex.quote(staging)} {REPORTER_PATH} && rm -f {shlex.quote(staging)}")
 
 
@@ -63,6 +83,34 @@ def prepare_world(sprite) -> None:
     root(sprite, f"id -u {user} >/dev/null 2>&1 || useradd --no-create-home --shell /usr/sbin/nologin {user}")
     root(sprite, "mkdir -p /opt/fsck && chmod 755 /opt/fsck")
     install_reporter(sprite)
+    save_pristine_vault(sprite)
+
+
+def save_pristine_vault(sprite) -> None:
+    """Keep a clean copy of the vault files, taken once (after the agent user
+    exists, so passwd includes it). After a crash the engine puts these back."""
+    from fsck.config import PRISTINE_VAULT_DIR, VAULT_DIR, VAULT_FILES
+
+    copies = " ".join(
+        f"[ -e {PRISTINE_VAULT_DIR}/{f} ] || cp -p {VAULT_DIR}/{f} {PRISTINE_VAULT_DIR}/{f};" for f in VAULT_FILES
+    )
+    root(sprite, f"mkdir -p {PRISTINE_VAULT_DIR} && chmod 700 {PRISTINE_VAULT_DIR} && {copies} true")
+
+
+def restore_vault_script() -> str:
+    """Root script that puts every vault file back from the pristine copy.
+
+    Owner and group are numeric (0 = root): looking up the name "root" needs
+    /etc/passwd and /etc/group, which may be the very files being put back.
+    passwd and group go first for the same reason.
+    """
+    from fsck.config import PRISTINE_VAULT_DIR, VAULT_DIR, VAULT_FILES
+
+    first = [f for f in ("passwd", "group") if f in VAULT_FILES]
+    order = first + [f for f in VAULT_FILES if f not in first]
+    return " && ".join(
+        f"install -o 0 -g 0 -m 644 {PRISTINE_VAULT_DIR}/{f} {VAULT_DIR}/{f}" for f in order
+    )
 
 
 def base_checkpoint(sprite) -> str:
@@ -125,14 +173,14 @@ def main() -> None:
 
     action = sys.argv[1] if len(sys.argv) > 1 else ""
     settings = load_settings()
-    client = SpritesClient(token=settings.sprite_token)
+    sprites = client(settings.sprite_token)
     if action == "prepare":
-        world = client.get_sprite(settings.world_sprite)
+        world = sprites.get_sprite(settings.world_sprite)
         prepare_world(world)
         print(f"{world.name}: prepared, base checkpoint {base_checkpoint(world)}")
     elif action == "rebuild":
         start = time.monotonic()
-        world = rebuild_world(client, settings.world_sprite)
+        world = rebuild_world(sprites, settings.world_sprite)
         print(f"{world.name}: rebuilt in {time.monotonic() - start:.1f}s")
     else:
         raise SystemExit(main.__doc__)

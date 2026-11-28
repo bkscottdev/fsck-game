@@ -151,7 +151,7 @@ def main() -> None:
     # Creating Sprites counts against a limited token's creation limit, so use
     # the setup token for it when there is one.
     setup_token = os.environ.get("SPRITE_SETUP_TOKEN", "").strip()
-    client = SpritesClient(token=setup_token or token)
+    client = provision.client(setup_token or token)
     game = ensure_game(client, game_name)
     world = ensure_world(client, world_name, rebuild=args.rebuild_world)
     connector_id = ensure_connector(game.name)

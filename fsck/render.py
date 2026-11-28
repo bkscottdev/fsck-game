@@ -16,6 +16,7 @@ Keys while moving:
 
 from __future__ import annotations
 
+import asyncio
 import posixpath
 import re
 import shlex
@@ -25,12 +26,14 @@ from typing import Callable
 
 from rich.text import Text
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal
+from textual.screen import Screen
+from textual.containers import Center, Horizontal, Middle
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
 from fsck import config, rules
 from fsck.controller import Controller
+from fsck.engine import Engine, MakeChallenge, RunState
 from fsck.protocol import Entry, ExecResult, Report
 from fsck.shell import LogLine, Shell
 from fsck.world import (
@@ -76,6 +79,12 @@ PROMPT_STYLE = {"you": "bold green", "agent": "bold red", "engine": "bold grey62
 PROMPT = {"you": "$", "agent": "agent$", "engine": "fsck$"}
 
 PREVIEW_MAX_BYTES = 20_000
+
+EVENT_STYLE = {
+    "round": "bold cyan", "challenge": "bold red", "cleared": "green", "held": "bold green",
+    "lost": "bold red", "brick": "bold red", "crash": "bold red", "restored": "green",
+    "won": "bold green", "over": "bold red",
+}
 
 
 def meter_style(pct: float | None) -> str:
@@ -261,6 +270,71 @@ class TerminalView(Widget):
         return text
 
 
+class WaitScreen(Screen):
+    """A full screen shown while the world cannot be played: waking at start,
+    or crashed and being restored. Nothing else runs while it is up: no keys
+    reach the game (Ctrl+Q still quits), no room reads."""
+
+    DEFAULT_CSS = """
+    WaitScreen { align: center middle; }
+    #wait { width: 64; height: auto; border: round $primary; padding: 1 2; }
+    """
+
+    def __init__(self, heading: str, explain: str, note: str, heading_style: str = "bold") -> None:
+        super().__init__()
+        self.heading = heading
+        self.heading_style = heading_style
+        self.explain = explain
+        self.note = note
+        self.problem = ""
+        self.started = 0.0
+        self.waited = 0.0
+        self.ready = False          # True: the wait is over, Enter continues
+
+    def compose(self) -> ComposeResult:
+        with Middle():
+            with Center():
+                yield Static(id="wait")
+
+    def on_mount(self) -> None:
+        self.started = asyncio.get_running_loop().time()
+        self.set_interval(0.5, self.refresh_text)
+        self.refresh_text()
+
+    def refresh_text(self) -> None:
+        if not self.ready:
+            self.waited = asyncio.get_running_loop().time() - self.started
+        t = Text()
+        t.append("fsck\n\n", style="bold cyan")
+        t.append(self.heading, style=self.heading_style)
+        t.append(("\n\n" if self.ready else "." * (1 + int(self.waited * 2) % 3) + "\n\n"))
+        t.append(f"{self.explain}\n\n", style="grey70")
+        t.append(f"{self.note}\n", style="bold" if self.ready else "grey70")
+        t.append(f"{'Took' if self.ready else 'Waiting'} {self.waited:.0f}s\n", style="grey50")
+        if self.problem:
+            t.append(f"\n{self.problem}\n", style="dark_orange")
+        if self.ready:
+            t.append("\nPress Enter to continue.", style="bold cyan")
+            t.append("   Ctrl+Q quits.", style="grey50")
+        else:
+            t.append("\nCtrl+Q quits.", style="grey50")
+        self.query_one("#wait", Static).update(t)
+
+
+def loading_screen() -> WaitScreen:
+    return WaitScreen("Waking the world",
+                      "Sprites sleep when nobody uses them; the first command wakes\n"
+                      "the machine. This usually takes a few seconds.",
+                      "Contacting the world Sprite…")
+
+
+def crash_screen(cause: str) -> WaitScreen:
+    return WaitScreen("The world crashed",
+                      f"Cause: {cause}\n\nThe game Sprite is putting it back from the checkpoint taken\n"
+                      "at the start of this round. You lose one life.",
+                      "Restoring the world…", heading_style="bold red")
+
+
 class FsckApp(App):
     TITLE = "fsck"
     AUTO_FOCUS = None   # nothing takes the keyboard until / opens the command bar
@@ -275,11 +349,18 @@ class FsckApp(App):
     #command:focus {{ border: none; }}
     """
 
-    def __init__(self, connect: Callable[[], tuple[Controller, object]]):
+    def __init__(self, connect: Callable[[], tuple[Controller, object]],
+                 make_challenge: MakeChallenge | None = None, state: RunState | None = None):
         """connect() builds the controller and its API client. It is called on
-        the app's own event loop, so the client lives and closes on it."""
+        the app's own event loop, so the client lives and closes on it.
+        make_challenge None = explore only, no rounds (used by screen tests)."""
         super().__init__()
         self._connect = connect
+        self._make_challenge = make_challenge
+        self._start_state = state
+        self.engine: Engine | None = None
+        self.blocking: WaitScreen | None = None
+        self._continue = asyncio.Event()
         self._client = None
         self.controller: Controller | None = None
         self.shell: Shell | None = None
@@ -313,8 +394,66 @@ class FsckApp(App):
         self.shell.listeners.append(self._on_log)
         self.terminal.add("fsck: defend this machine. Type / then help for the commands you can use.", "grey62")
         self._show_mode()
+        self.blocking = loading_screen()
+        await self.push_screen(self.blocking)
+        self.run_worker(self._start(), exclusive=False, name="start")
+
+    async def _start(self) -> None:
+        """Wake the world behind the loading screen; only once it answers and
+        the first room is read does the game screen, input, reading and the
+        rounds start."""
+        while self.room is None:
+            report = await self.controller.wake()
+            if report is None:
+                self.blocking.problem = (f"The world has not answered in {config.WAKE_LIMIT_S:.0f}s "
+                                        f"({self.controller.heartbeat.last_error[:60]}). Still trying.")
+                continue
+            self.blocking.note = "The world answered. Reading the first room…"
+            if not await self.go("/", None):
+                self.blocking.problem = "The first room could not be read. Trying again."
+                await asyncio.sleep(config.WORLD_READ_S)
+        self.controller.heartbeat.beat(self.controller.clock())   # waking misses do not count
+        self.pop_screen()
+        self.blocking = None
+        self._redraw()
         self.set_interval(config.WORLD_READ_S, self._poll)
-        await self.go("/", None)
+        self.set_interval(0.5, self._tick)
+        if self._make_challenge is not None:
+            self.engine = Engine(self.controller, self.shell, self._make_challenge,
+                                 on_event=self._on_event, state=self._start_state or RunState(),
+                                 progress_path=config.PROGRESS_FILE, after_crash=self._wait_for_continue)
+            if self._start_state is not None:
+                self.terminal.add(f"Resuming your run at round {self._start_state.round} "
+                                  f"with {self._start_state.lives} lives.", "bold cyan")
+            self.run_worker(self.engine.run(), exclusive=False, name="engine")
+
+    async def _wait_for_continue(self) -> None:
+        """The engine waits here after a crash until the player presses Enter."""
+        if self.blocking is None:
+            return
+        self._continue.clear()
+        await self._continue.wait()
+
+    def _on_event(self, kind: str, message: str) -> None:
+        self.terminal.add(message, EVENT_STYLE.get(kind, ""))
+        if kind == "crash":
+            if self.blocking is None:
+                self._set_command_mode(False)
+                self.blocking = crash_screen(message.removeprefix("The world crashed: ").removesuffix(". Restoring it…"))
+                self.push_screen(self.blocking)
+            else:
+                self.blocking.note = message
+        elif kind == "restored" and self.blocking is not None:
+            # Keep the screen up so the player can read it; Enter continues.
+            self.blocking.ready = True
+            self.blocking.note = message
+            self.blocking.refresh_text()
+        self._redraw()
+
+    def _tick(self) -> None:
+        """Keep the countdown on the status line moving between world reads."""
+        if self.engine is not None and self.engine.deadline is not None:
+            self.query_one("#status", Static).update(self._status())
 
     async def on_unmount(self) -> None:
         if self._client is not None:
@@ -348,7 +487,7 @@ class FsckApp(App):
 
     async def _poll(self) -> None:
         """Re-read the current room every second; this is also the heartbeat."""
-        if self._polling or self._busy or self.room is None:
+        if self._polling or self._busy or self.room is None or self.blocking is not None:
             return
         self._polling = True
         try:
@@ -366,6 +505,16 @@ class FsckApp(App):
 
     async def on_key(self, event) -> None:
         key = event.key
+        if self.blocking is not None:
+            event.stop()
+            if key == QUIT_KEY:
+                self.exit()
+            elif key == "enter" and self.blocking.ready:
+                self.pop_screen()
+                self.blocking = None
+                self._continue.set()
+                self._redraw()
+            return
         if self.command_mode:
             if key == "escape":
                 self._set_command_mode(False)
@@ -413,8 +562,12 @@ class FsckApp(App):
 
     async def run_command(self, text: str) -> None:
         """Check a typed command against the rules, then run it in this room."""
-        assert self.room is not None
         self._set_command_mode(False)
+        if self.room is None:
+            self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
+            self.terminal.add("The world has not loaded yet. Wait for the room to appear, then try again.", "dark_orange")
+            self._redraw()
+            return
         self.travel = []
         check = rules.check_player(text)
         if check.ok and check.name == "kill":
@@ -488,7 +641,8 @@ class FsckApp(App):
         self._redraw()
 
     async def cd(self, arg: str, through: Wall | None = None) -> None:
-        assert self.room is not None
+        if self.room is None:
+            return
         here = self.room.path
         target = resolve(here, arg)
         reason = sealed_reason(target)
@@ -505,14 +659,16 @@ class FsckApp(App):
         await self.go(target, None if going_up else through, came_from=here if going_up else None)
 
     async def preview(self, name: str) -> None:
-        assert self.room is not None
+        if self.room is None:
+            return
         entry = next((e for e in (self.report.entries or ()) if e.name == name), None) if self.report else None
         command = preview_command(entry) if entry else f"cat {shlex.quote(name)}"
         await self.shell.run(command, cwd=self.room.path)
 
     async def open_chest(self) -> None:
         """The chest holds the files past the cap. Opening it = ls."""
-        assert self.room is not None
+        if self.room is None:
+            return
         self.terminal.add(f"(the chest: {len(self.room.chest_items)} files not drawn in this room)", "grey62")
         await self.shell.run("ls -p", cwd=self.room.path)
 
@@ -520,7 +676,8 @@ class FsckApp(App):
 
     def _on_log(self, line: LogLine) -> None:
         self.terminal.command(line)
-        self.query_one("#terminal", TerminalView).refresh()
+        if self.blocking is None:
+            self.query_one("#terminal", TerminalView).refresh()
 
     def _set_command_mode(self, on: bool) -> None:
         self.command_mode = on
@@ -543,6 +700,8 @@ class FsckApp(App):
         self.query_one("#mode", Static).update(text)
 
     def _redraw(self) -> None:
+        if self.blocking is not None:
+            return   # the game screen is not showing yet
         self.query_one("#room", RoomView).refresh()
         self.query_one("#terminal", TerminalView).refresh()
         self.query_one("#status", Static).update(self._status())
@@ -554,6 +713,15 @@ class FsckApp(App):
         t.append("  " + breadcrumb(self.room.path if self.room else "/"), style="bold")
         if self.room is not None and self.room.is_vault:
             t.append("   THE VAULT", style="bold gold1")
+        if self.engine is not None:
+            st = self.engine.state
+            t.append(f"   round {min(st.round, config.ROUNDS)}/{config.ROUNDS}  ", style="bold")
+            t.append("♥" * st.lives + "♡" * (config.LIVES - st.lives), style="bold red")
+            left = self.engine.seconds_left()
+            if left is not None:
+                t.append(f"  ⏱ {left:4.0f}s", style="bold dark_orange" if left < 10 else "bold")
+            elif self.engine.phase in ("won", "over"):
+                t.append("  RUN WON" if self.engine.phase == "won" else "  RUN OVER", style="bold")
         hb = self.controller.heartbeat if self.controller else None
         if hb and hb.down:
             t.append("   world: NOT ANSWERING", style="bold red")

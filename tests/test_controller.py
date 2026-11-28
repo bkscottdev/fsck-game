@@ -71,7 +71,24 @@ async def test_room_names_are_shell_quoted():
 async def test_failed_read_is_a_miss(setup, reason):
     c, _, _, _ = make(FakeBackend(**setup))
     assert await c.read("/etc") is None
-    assert c.heartbeat.misses == 1 and reason in c.heartbeat.last_error
+    assert c.heartbeat.misses > 0 and reason in c.heartbeat.last_error
+
+
+async def test_timeouts_weigh_half_a_definite_failure():
+    c, backend, _, _ = make(FakeBackend(alive=False))       # unreachable = timeout-like
+    for _ in range(3):
+        await c.read("/etc")
+    assert not c.heartbeat.down                              # 3 timeouts: still up
+    await c.read("/etc")
+    assert c.heartbeat.down                                  # 4 timeouts: down
+
+
+async def test_two_definite_failures_mean_down():
+    c, _, _, _ = make(FakeBackend(exit_code=1))              # e.g. the linker is gone
+    await c.read("/etc")
+    assert not c.heartbeat.down
+    await c.read("/etc")
+    assert c.heartbeat.down
 
 
 # ---------------------------------------------------------------- checkpoints
@@ -128,3 +145,12 @@ async def test_world_that_never_comes_back_raises():
     backend.alive = False
     with pytest.raises(WorldUnreachable, match="even after a rebuild"):
         await c.recover()
+
+
+@pytest.mark.parametrize("message, cid", [
+    ("  ID: v45", "v45"), ("Checkpoint v45 created successfully", "v45"),
+    ("Creating checkpoint...", None), ("  sprite checkpoint restore v45", None),
+])
+def test_checkpoint_id_is_read_from_the_creation_reply(message, cid):
+    from fsck.controller import checkpoint_id_in
+    assert checkpoint_id_in(message) == cid
