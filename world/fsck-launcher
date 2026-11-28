@@ -1,0 +1,6 @@
+#!/bin/bash
+# Top of every challenge's process tree. The engine runs it as the sprite user:
+#   /opt/fsck/fsck-launcher /opt/fsck/run/<job>.sh
+# It must stay running (no exec) for as long as the job does: the job's
+# processes live under it, and when the engine ends the command, they end too.
+sudo -n bash "$1"

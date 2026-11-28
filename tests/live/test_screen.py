@@ -122,3 +122,26 @@ async def test_q_does_not_quit_but_ctrl_q_does(app):
         await pilot.press("ctrl+q")
         await pilot.pause(0.2)
         assert not app.is_running
+
+
+async def test_wide_terminal_puts_a_tall_output_pane_on_the_right(app):
+    async with app.run_test(size=(140, 40)) as pilot:
+        await until(pilot, lambda: app.room is not None)
+        await pilot.pause(0.2)
+        term, room = app.query_one("#terminal"), app.query_one("#room")
+        assert app.query_one("#body").has_class("wide")
+        assert term.region.x >= room.region.right and term.size.height >= 35
+
+
+async def test_reading_old_output_is_not_interrupted(app):
+    async with app.run_test(size=(80, 24)) as pilot:
+        await until(pilot, lambda: app.room is not None)
+        await pilot.press("slash", *"ls /usr/bin", "enter")
+        await until(pilot, lambda: len(app.terminal.lines) > 50)
+        await pilot.press("up", "up", "up")
+        before = app.terminal.visible()
+        await pilot.press("slash", *"ls", "enter")
+        await until(pilot, lambda: app.terminal.unseen > 0)
+        assert app.terminal.visible() == before and "new line" in app.terminal.notice()
+        await pilot.press("end")
+        assert app.terminal.offset == 0

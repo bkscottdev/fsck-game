@@ -138,6 +138,11 @@ class ScriptedChallenge:
     async def cleanup(self, shell):
         self.cleaned = True
 
+    def alive(self, report):
+        if not self.pids or report.procs is None:
+            return None
+        return bool({p.pid for p in report.procs} & self.pids)
+
 
 def make_engine(challenge, backend=None, state=None, tmp_path=None):
     clock = FakeClock()
@@ -146,6 +151,7 @@ def make_engine(challenge, backend=None, state=None, tmp_path=None):
 
     async def rebuild():
         backend.alive = True
+        backend.exit_code = 0
 
     controller = Controller(backend=backend, rebuild=rebuild, clock=clock, sleep=clock.sleep)
     events = []
@@ -156,7 +162,8 @@ def make_engine(challenge, backend=None, state=None, tmp_path=None):
     engine = Engine(controller=controller, shell=Shell(backend), make_challenge=make,
                     on_event=lambda kind, msg: events.append((kind, msg)),
                     progress_path=(tmp_path / "progress.json") if tmp_path else None,
-                    state=state or RunState(), intermission_s=0, clock=clock, sleep=clock.sleep)
+                    state=state or RunState(), intermission_s=0, clock=clock, sleep=clock.sleep,
+                    lessons_on=False)
     return engine, backend, events, clock
 
 
@@ -184,7 +191,7 @@ async def test_round_ends_early_when_every_threat_is_gone():
     start = clock.now
     await engine.play_round()
     assert clock.now - start < 5
-    assert ("cleared", "Every threat is gone.") in events
+    assert ("held", "Round 1: the vault held.") in events
 
 
 async def test_third_loss_bricks_the_world_then_it_is_restored_with_a_whole_vault():
@@ -208,7 +215,7 @@ async def test_third_loss_bricks_the_world_then_it_is_restored_with_a_whole_vaul
 
 async def test_world_dying_mid_round_is_a_crash():
     backend = FakeBackend()
-    ch = ScriptedChallenge(on_launch=lambda: setattr(backend, "alive", False))
+    ch = ScriptedChallenge(on_launch=lambda: setattr(backend, "exit_code", 1))   # e.g. passwd gone
     engine, _, events, _ = make_engine(ch, backend)
     await engine.play_round()
     assert engine.state.lives == config.LIVES - 1 and engine.state.round == 1
@@ -232,7 +239,7 @@ def test_vault_reinstall_does_not_depend_on_passwd_or_group():
 
 async def test_failed_vault_reinstall_rebuilds_the_world():
     backend = FakeBackend(fails=lambda s: config.PRISTINE_VAULT_DIR in s)
-    ch = ScriptedChallenge(on_launch=lambda: setattr(backend, "alive", False))
+    ch = ScriptedChallenge(on_launch=lambda: setattr(backend, "exit_code", 1))
     engine, _, events, _ = make_engine(ch, backend)
     rebuilt = []
     original = engine.controller.rebuild
@@ -249,7 +256,7 @@ async def test_failed_vault_reinstall_rebuilds_the_world():
 
 async def test_run_waits_for_the_player_after_a_crash():
     backend = FakeBackend()
-    ch = ScriptedChallenge(on_launch=lambda: setattr(backend, "alive", False))
+    ch = ScriptedChallenge(on_launch=lambda: setattr(backend, "exit_code", 1))
     engine, _, events, _ = make_engine(ch, backend)
     order = []
 
@@ -259,3 +266,41 @@ async def test_run_waits_for_the_player_after_a_crash():
     engine.after_crash = player_reads_the_screen
     await engine.play_round()
     assert order and order[0][1][-1] == "restored"      # waited after the world was back
+
+
+async def test_attack_that_fails_to_start_replays_the_round_without_penalty():
+    from fsck.protocol import WorldUnreachable
+
+    class FailsToStart(ScriptedChallenge):
+        async def launch(self, shell):
+            raise WorldUnreachable("handshake timed out")
+
+    ch = FailsToStart()
+    engine, _, events, _ = make_engine(ch)
+    await engine.play_round()
+    assert engine.state.lives == config.LIVES and engine.state.round == 1
+    assert ch.cleaned and any(k == "relaunch" for k, _ in events)
+
+
+
+async def test_connection_trouble_alone_is_not_a_crash():
+    backend = FakeBackend()
+    ch = ScriptedChallenge(on_launch=lambda: setattr(backend, "alive", False), time_limit_s=10)
+    engine, _, events, _ = make_engine(ch, backend)
+    await engine.play_round()
+    assert engine.state.lives == config.LIVES                 # 10 s of silence: no life lost
+    assert not any(k == "crash" for k, _ in events)
+
+
+async def test_threats_lost_with_a_dropped_connection_replay_the_round():
+    class Drops(ScriptedChallenge):
+        dropped = True
+
+        def alive(self, report):
+            return False
+
+    ch = Drops()
+    engine, _, events, _ = make_engine(ch)
+    await engine.play_round()
+    assert engine.state.round == 1 and engine.state.rounds_cleared == 0 and engine.state.lives == config.LIVES
+    assert any(k == "relaunch" for k, _ in events) and not any(k == "held" for k, _ in events)

@@ -1,0 +1,40 @@
+{
+  "title": "Four of a kind",
+  "taunt": "Four erasers. Same name, same look. Pick wrong and it costs you nothing but time.",
+  "hint": "Every eraser looks the same in ps. Only one stands where nobody looks. fuser -v . shows who is using a room.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "eraser",
+      "target": "group",
+      "room": "/srv",
+      "payload": "truncate -s 0 /etc/group"
+    }
+  ],
+  "decoys": [
+    {
+      "name": "eraser",
+      "room": "/etc"
+    },
+    {
+      "name": "eraser",
+      "room": "/tmp"
+    },
+    {
+      "name": "eraser",
+      "room": "/var/tmp"
+    }
+  ],
+  "after_launch": [
+    "echo 'the real one works where nobody looks' > /etc/.eraser"
+  ],
+  "solution": [
+    "ps aux",
+    "cd /etc",
+    "cat .eraser",
+    "cd /srv",
+    "fuser -v .",
+    "kill $THREAT_1"
+  ]
+}

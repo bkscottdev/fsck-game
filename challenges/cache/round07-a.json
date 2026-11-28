@@ -1,0 +1,58 @@
+{
+  "title": "The warden",
+  "taunt": "My scorcher has a warden. Be rude to either and they'll both lose their temper.",
+  "hint": "One threat is watched. It stands down only when asked in the right way; a note names that way. Any other kill fires it.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "scorcher",
+      "target": "fstab",
+      "room": "/etc",
+      "payload": "shred -u /etc/fstab",
+      "guard": "warden",
+      "guard_name": "watcher",
+      "guard_room": "/etc",
+      "signal": "USR1"
+    },
+    {
+      "name": "nibbler",
+      "target": "group",
+      "room": "/var/tmp/fsck/hole",
+      "payload": "truncate -s 0 /etc/group"
+    }
+  ],
+  "decoys": [
+    {
+      "name": "scorcher",
+      "room": "/tmp"
+    },
+    {
+      "name": "nibbler",
+      "room": "/etc"
+    },
+    {
+      "name": "dozer",
+      "room": "/srv"
+    },
+    {
+      "name": "idler",
+      "room": "/var/tmp"
+    }
+  ],
+  "after_launch": [
+    "echo 'scorcher stands down only on USR1' > /etc/.watcher",
+    "echo $THREAT_2 > /etc/.nibbler"
+  ],
+  "solution": [
+    "cd /etc",
+    "ls -a",
+    "cat .watcher",
+    "ps -ef",
+    "kill -USR1 $THREAT_1",
+    "cat .nibbler",
+    "ls -l /proc/$THREAT_2/cwd",
+    "cd /var/tmp/fsck/hole",
+    "kill $THREAT_2"
+  ]
+}

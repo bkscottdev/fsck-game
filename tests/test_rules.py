@@ -121,7 +121,7 @@ def test_every_usage_example_is_itself_allowed():
     for rule in PLAYER_RULES.values():
         for example in rule.usage:
             filled = (example.replace("<pid>", "1234").replace("<file>", "passwd")
-                      .replace("<name>", "etc").replace("<dir>", "."))
+                      .replace("<name>", "etc").replace("<dir>", ".").replace("<command>", "kill"))
             assert check_player(filled).ok, (example, check_player(filled).message)
 
 
@@ -200,3 +200,18 @@ def test_world_and_fsck_processes_are_protected(pid, reason):
 
 def test_unreadable_process_table_refuses():
     assert "cannot be read" in kill_refusal([50], None)
+
+
+
+@pytest.mark.parametrize("text", ["man kill", "kill --help", "ls --help"])
+def test_man_and_help_flag_open_the_spell_book(text):
+    c = check_player(text)
+    assert c.ok and c.local and c.name == "man"
+
+
+def test_every_command_has_a_spell_book_page():
+    from fsck.rules import manual_page
+    for name, rule in PLAYER_RULES.items():
+        page = manual_page(name)
+        assert rule.page and page[0].startswith(name)
+    assert manual_page("vim") is None

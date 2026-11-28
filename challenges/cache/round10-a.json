@@ -1,0 +1,81 @@
+{
+  "title": "Everything at once",
+  "taunt": "Last round. I've stopped being polite.",
+  "hint": "Something is wrong everywhere at once. Hurry.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "ender",
+      "target": "passwd",
+      "room": "/srv",
+      "payload": "echo over > /etc/passwd",
+      "guard": "respawn",
+      "guard_name": "sire",
+      "guard_room": "/var/tmp/fsck/throne"
+    },
+    {
+      "name": "blight",
+      "target": "fstab",
+      "room": "/etc",
+      "payload": "shred -u /etc/fstab",
+      "guard": "warden",
+      "guard_name": "sentry",
+      "guard_room": "/etc",
+      "signal": "QUIT"
+    },
+    {
+      "name": "rot",
+      "target": "group",
+      "room": "/tmp",
+      "payload": "truncate -s 0 /etc/group"
+    }
+  ],
+  "decoys": [
+    {
+      "name": "ender",
+      "room": "/etc"
+    },
+    {
+      "name": "sire",
+      "room": "/tmp"
+    },
+    {
+      "name": "blight",
+      "room": "/var/tmp"
+    },
+    {
+      "name": "rot",
+      "room": "/etc"
+    },
+    {
+      "name": "sentry",
+      "room": "/home"
+    },
+    {
+      "name": "rot",
+      "room": "/srv"
+    }
+  ],
+  "after_launch": [
+    "echo 'blight answers to QUIT' > /etc/.sentry",
+    "echo $DECOY_4 > /etc/.rot",
+    "echo $THREAT_3 > /var/tmp/fsck/.rot",
+    "echo 'the sire guards the ender' > /etc/.ender"
+  ],
+  "solution": [
+    "cd /etc",
+    "ls -a",
+    "cat .sentry",
+    "kill -QUIT $THREAT_2",
+    "ps -ef",
+    "ls -l /proc/$GUARD_1/cwd",
+    "cd /var/tmp/fsck/throne",
+    "kill $GUARD_1",
+    "cd /srv",
+    "kill $THREAT_1",
+    "cd /tmp",
+    "fuser -v .",
+    "kill $THREAT_3"
+  ]
+}

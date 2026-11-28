@@ -17,6 +17,7 @@ def make(backend: FakeBackend | None = None, rebuild_after_s: float = 45.0):
     async def rebuild():
         rebuilds.append(clock.now)
         backend.alive = True
+        backend.exit_code = 0
 
     c = Controller(backend=backend, rebuild=rebuild, rebuild_after_s=rebuild_after_s,
                    clock=clock, sleep=clock.sleep)
@@ -25,20 +26,29 @@ def make(backend: FakeBackend | None = None, rebuild_after_s: float = 45.0):
 
 # ---------------------------------------------------------------- heartbeat
 
-def test_two_misses_in_a_row_mean_down():
+def test_two_definite_misses_in_a_row_mean_down():
     hb = Heartbeat(misses_for_down=2)
-    hb.miss("timeout")
+    hb.miss("reporter exit 1", definite=True, now=1)
     assert not hb.down
-    hb.miss("timeout")
+    hb.miss("reporter exit 1", definite=True, now=2)
     assert hb.down
 
 
 def test_one_good_read_resets_the_count():
     hb = Heartbeat(misses_for_down=2)
-    hb.miss("timeout")
+    hb.miss("reporter exit 1", definite=True, now=1)
     hb.beat(now=5.0)
-    hb.miss("timeout")
+    hb.miss("reporter exit 1", definite=True, now=6)
     assert not hb.down and hb.last_ok == 5.0
+
+
+def test_silence_is_down_only_after_the_long_limit():
+    hb = Heartbeat(unreachable_down_s=30)
+    for t in range(0, 30):
+        hb.miss("handshake timed out", definite=False, now=100 + t)
+    assert not hb.down and hb.unreachable          # 29 s of silence: connection trouble, not a crash
+    hb.miss("handshake timed out", definite=False, now=130)
+    assert hb.down
 
 
 # ---------------------------------------------------------------- reading
@@ -74,13 +84,15 @@ async def test_failed_read_is_a_miss(setup, reason):
     assert c.heartbeat.misses > 0 and reason in c.heartbeat.last_error
 
 
-async def test_timeouts_weigh_half_a_definite_failure():
-    c, backend, _, _ = make(FakeBackend(alive=False))       # unreachable = timeout-like
-    for _ in range(3):
+async def test_unreachable_world_is_not_down_until_silent_for_long():
+    c, backend, _, clock = make(FakeBackend(alive=False))   # no answer at all
+    for _ in range(10):
         await c.read("/etc")
-    assert not c.heartbeat.down                              # 3 timeouts: still up
+        clock.now += 1
+    assert not c.heartbeat.down and c.heartbeat.unreachable
+    clock.now += 30
     await c.read("/etc")
-    assert c.heartbeat.down                                  # 4 timeouts: down
+    assert c.heartbeat.down
 
 
 async def test_two_definite_failures_mean_down():

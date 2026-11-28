@@ -56,6 +56,7 @@ TICK_S = 0.5               # local movement
 WORLD_READ_S = 1.0         # reporter run, doubles as the heartbeat
 HEARTBEAT_TIMEOUT_S = 3.0
 HEARTBEAT_MISSES = 2       # misses in a row that mean "world down"
+UNREACHABLE_DOWN_S = 30.0  # only this long with no answer at all counts as a crash
 RECHECK_S = 0.25           # after a failed read, check again this soon
 WAKE_LIMIT_S = 60.0        # how long startup waits for a sleeping world to wake
 
@@ -80,20 +81,36 @@ class Difficulty:
     hint_level: int  # 3 = names technique and place, 2 = place only, 1 = only urgency
 
 
-_BASE = ("hidden_clue",)
-_ALL = ("hidden_clue", "decoys", "busy_directory", "permission_sabotage", "disguise", "false_clue")
+# Techniques a challenge may use, in the order they unlock:
+#   hidden_clue  a hidden file in a room names the threat's process ID
+#   decoys       harmless processes alongside the threat
+#   lair         the threat sits outside the vault (kill only works in its room)
+#   lookalike    decoys share the threat's name; only room or clue tells them apart
+#   respawn      a guardian restarts the threat when it dies; kill the guardian first
+#   false_clue   a second hidden file names a decoy's process ID
+#   warden       only the signal named in a clue stops the threat; any other fires it
+TECHNIQUES = ("hidden_clue", "decoys", "lair", "lookalike", "respawn", "false_clue", "warden")
 
+
+def _upto(n: int) -> tuple[str, ...]:
+    return TECHNIQUES[:n]
+
+
+# Time limits (seconds) are far longer than the spec's 25 s -> 12 s: this is a
+# game for learning bash, kills only work in the threat's own room, and the
+# player needs time to read clues and output. Playtest on 28 Nov: 45 s and then
+# 180 -> 90 s were too short; now 180 s in round 1, 5 s less each round.
 DIFFICULTY: tuple[Difficulty, ...] = (
-    Difficulty(1, 25, 1, 0, _BASE, 3),
-    Difficulty(2, 23, 1, 2, _ALL[:2], 3),
-    Difficulty(3, 21, 1, 3, _ALL[:3], 3),
-    Difficulty(4, 19, 2, 3, _ALL[:4], 2),
-    Difficulty(5, 17, 2, 4, _ALL[:5], 2),
-    Difficulty(6, 15, 2, 5, _ALL, 2),
-    Difficulty(7, 13, 2, 6, _ALL, 2),
-    Difficulty(8, 12, 3, 6, _ALL, 1),
-    Difficulty(9, 12, 3, 7, _ALL, 1),
-    Difficulty(10, 12, 3, 8, _ALL, 1),
+    Difficulty(1, 180, 1, 0, _upto(1), 3),
+    Difficulty(2, 175, 1, 2, _upto(2), 3),
+    Difficulty(3, 170, 1, 2, _upto(3), 3),
+    Difficulty(4, 165, 1, 3, _upto(4), 2),
+    Difficulty(5, 160, 1, 3, _upto(5), 2),
+    Difficulty(6, 155, 2, 4, _upto(6), 2),
+    Difficulty(7, 150, 2, 4, _upto(7), 2),
+    Difficulty(8, 145, 2, 5, _upto(7), 1),
+    Difficulty(9, 140, 3, 6, _upto(7), 1),
+    Difficulty(10, 135, 3, 6, _upto(7), 1),
 )
 assert len(DIFFICULTY) == ROUNDS and [d.round for d in DIFFICULTY] == list(range(1, ROUNDS + 1))
 

@@ -1,0 +1,73 @@
+{
+  "title": "Three ways down",
+  "taunt": "Three files, three of mine. You only have two hands.",
+  "hint": "Every vault file is a target. Some threats stand outside the vault; one is watched.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "sapper",
+      "target": "fstab",
+      "room": "/etc",
+      "payload": "shred -u /etc/fstab"
+    },
+    {
+      "name": "leech",
+      "target": "group",
+      "room": "/var/tmp/fsck/sump",
+      "payload": "truncate -s 0 /etc/group"
+    },
+    {
+      "name": "tinder",
+      "target": "passwd",
+      "room": "/etc",
+      "payload": "echo gone > /etc/passwd",
+      "guard": "warden",
+      "guard_name": "lookout",
+      "guard_room": "/srv",
+      "signal": "USR2"
+    }
+  ],
+  "decoys": [
+    {
+      "name": "sapper",
+      "room": "/tmp"
+    },
+    {
+      "name": "leech",
+      "room": "/etc"
+    },
+    {
+      "name": "tinder",
+      "room": "/home"
+    },
+    {
+      "name": "lookout",
+      "room": "/etc"
+    },
+    {
+      "name": "idler",
+      "room": "/var/tmp"
+    },
+    {
+      "name": "dozer",
+      "room": "/srv"
+    }
+  ],
+  "after_launch": [
+    "echo $THREAT_1 > /etc/.sapper",
+    "echo $THREAT_2 > /etc/.leech",
+    "echo 'tinder rests on USR2' > /etc/.lookout"
+  ],
+  "solution": [
+    "cd /etc",
+    "ls -a",
+    "cat .sapper",
+    "kill $THREAT_1",
+    "cat .lookout",
+    "kill -USR2 $THREAT_3",
+    "cat .leech",
+    "cd /var/tmp/fsck/sump",
+    "kill $THREAT_2"
+  ]
+}

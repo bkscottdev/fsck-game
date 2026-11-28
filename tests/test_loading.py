@@ -72,3 +72,27 @@ async def test_crash_blocks_input_until_the_world_is_restored():
         assert app.blocking is None and not isinstance(app.screen, WaitScreen)
         await pilot.press("d")
         assert app.player == (x + 1, y)
+
+
+async def test_up_and_down_walk_the_command_history_like_bash():
+    app, backend = make_app(silent_reads=0)
+    async with app.run_test(size=(80, 24)) as pilot:
+        for _ in range(50):
+            if app.room is not None and app.blocking is None:
+                break
+            await pilot.pause(0.1)
+        for cmd in ("pwd", "id"):
+            await pilot.press("slash", *cmd, "enter")
+            await pilot.pause(0.1)
+        await pilot.press("slash")
+        box = app.query_one("#command")
+        await pilot.press("up")
+        assert box.value == "id"          # newest first
+        await pilot.press("up")
+        assert box.value == "pwd"
+        await pilot.press("up")
+        assert box.value == "pwd"         # stops at the oldest
+        await pilot.press("down")
+        assert box.value == "id"
+        await pilot.press("down")
+        assert box.value == ""            # back to an empty line

@@ -1,0 +1,67 @@
+{
+  "title": "Keeper and warden",
+  "taunt": "One of mine is kept. One is watched. Both are hungry.",
+  "hint": "Two threats, two different protections. Read the notes, follow the parents, and mind your signals.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "ripper",
+      "target": "group",
+      "room": "/srv",
+      "payload": "truncate -s 0 /etc/group",
+      "guard": "respawn",
+      "guard_name": "nanny",
+      "guard_room": "/var/tmp/fsck/crib"
+    },
+    {
+      "name": "scald",
+      "target": "fstab",
+      "room": "/etc",
+      "payload": "shred -u /etc/fstab",
+      "guard": "warden",
+      "guard_name": "minder",
+      "guard_room": "/tmp",
+      "signal": "HUP"
+    }
+  ],
+  "decoys": [
+    {
+      "name": "ripper",
+      "room": "/etc"
+    },
+    {
+      "name": "nanny",
+      "room": "/tmp"
+    },
+    {
+      "name": "scald",
+      "room": "/home"
+    },
+    {
+      "name": "idler",
+      "room": "/srv"
+    },
+    {
+      "name": "minder",
+      "room": "/var/tmp"
+    }
+  ],
+  "after_launch": [
+    "echo 'scald obeys HUP and nothing else' > /etc/.minder",
+    "echo $DECOY_1 > /etc/.ripper",
+    "echo 'ask the nanny where the ripper sleeps' > /var/tmp/fsck/.ripper"
+  ],
+  "solution": [
+    "cd /etc",
+    "ls -a",
+    "cat .minder",
+    "kill -HUP $THREAT_2",
+    "ps -ef",
+    "ls -l /proc/$GUARD_1/cwd",
+    "cd /var/tmp/fsck/crib",
+    "kill $GUARD_1",
+    "cd /srv",
+    "kill $THREAT_1"
+  ]
+}

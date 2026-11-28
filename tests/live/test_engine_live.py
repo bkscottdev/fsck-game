@@ -82,7 +82,7 @@ async def test_full_game_loads_then_plays_a_round(tmp_path, monkeypatch):
 
     monkeypatch.setattr(config, "PROGRESS_FILE", tmp_path / "progress.json")
     settings = config.load_settings()
-    app = FsckApp(lambda: connect(settings), make_challenge=make_stand_in(time_limit_s=2))
+    app = FsckApp(lambda: connect(settings), make_challenge=make_stand_in(time_limit_s=2), lessons=False)
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause(0.05)
         assert isinstance(app.screen, WaitScreen)

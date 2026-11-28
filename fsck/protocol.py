@@ -17,6 +17,7 @@ SCHEMA = 1
 # Top-of-tree command names (see reporter.sh, "tree").
 WORLD_TREE = "tini"
 LAUNCHER_TREE = "fsck-launcher"
+RUNNER_DIR = "/opt/fsck/bin/"   # every attack process runs a program from here
 
 EntryType = Literal["dir", "file", "other"]
 
@@ -52,9 +53,16 @@ class Proc:
     args: str
 
     @property
+    def is_attack(self) -> bool:
+        """Started by a challenge: a threat, guardian, warden or decoy. They run
+        /opt/fsck/bin/<name>; when a guardian dies its threat is adopted by
+        PID 1, so the program is checked as well as the tree."""
+        return self.tree == LAUNCHER_TREE or RUNNER_DIR in self.args
+
+    @property
     def is_plumbing(self) -> bool:
         """An exec session the engine itself opened; never shown on screen."""
-        return self.tree not in (WORLD_TREE, LAUNCHER_TREE)
+        return not self.is_attack and self.tree != WORLD_TREE
 
 
 @dataclass(frozen=True)

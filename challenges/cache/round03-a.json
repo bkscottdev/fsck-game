@@ -1,0 +1,35 @@
+{
+  "title": "The den",
+  "taunt": "You can see me from your vault. You can't touch me from there.",
+  "hint": "The note in /etc names a process that is not in /etc. Where a process stands: ls -l /proc/<pid>/cwd.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "gnawer",
+      "target": "fstab",
+      "room": "/var/tmp/fsck/den",
+      "payload": "shred -u /etc/fstab"
+    }
+  ],
+  "decoys": [
+    {
+      "name": "drifter",
+      "room": "/etc"
+    },
+    {
+      "name": "lurker",
+      "room": "/tmp"
+    }
+  ],
+  "after_launch": [
+    "echo $THREAT_1 > /etc/.gnawer"
+  ],
+  "solution": [
+    "cd /etc",
+    "cat .gnawer",
+    "ls -l /proc/$THREAT_1/cwd",
+    "cd /var/tmp/fsck/den",
+    "kill $THREAT_1"
+  ]
+}

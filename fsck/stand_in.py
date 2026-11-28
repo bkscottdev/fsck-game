@@ -34,6 +34,9 @@ class QuietRound:
     async def cleanup(self, shell: Shell) -> None:
         pass
 
+    def alive(self, report: Report) -> bool | None:
+        return None
+
 
 @dataclass
 class DamageRound:
@@ -61,6 +64,9 @@ class DamageRound:
     async def cleanup(self, shell: Shell) -> None:
         if self._task is not None:
             await asyncio.gather(self._task, return_exceptions=True)
+
+    def alive(self, report: Report) -> bool | None:
+        return None
 
 
 def make_stand_in(time_limit_s: float | None = None):

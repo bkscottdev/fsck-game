@@ -97,6 +97,8 @@ class Rule:
     check: Callable[[list[str]], None] | None = None   # raises Refused; None = handled locally
     glob_args: bool = False          # may take an unquoted * / ? in the current room
     local: bool = False
+    page: tuple[str, ...] = ()       # the spell book page: what it is for in this game.
+                                     # A line starting "[spell] " shows only once that spell is learned.
 
 
 def _ls(words):
@@ -237,23 +239,28 @@ def _readlink(words):
 
 
 PLAYER_RULES: dict[str, Rule] = {r.name: r for r in (
-    Rule("ls", "list a room (fast travel to its doors)", ("ls", "ls -a", "ls -l", "ls -la /proc/<pid>/cwd"), _ls, glob_args=True),
-    Rule("cd", "walk to a room by name, even one with no door drawn", ("cd <name>", "cd ..", "cd /etc"), local=True),
-    Rule("cat", "show a file", ("cat <file>",), _paths_only("cat"), glob_args=True),
-    Rule("head", "show the start of a file", ("head <file>", "head -n 5 <file>"), _head_tail("head"), glob_args=True),
-    Rule("tail", "show the end of a file", ("tail <file>", "tail -n 5 <file>"), _head_tail("tail"), glob_args=True),
-    Rule("stat", "a file's permissions, owner and size", ("stat <file>",), _stat, glob_args=True),
-    Rule("readlink", "where a link points", ("readlink /proc/<pid>/cwd",), _readlink),
-    Rule("ps", "list running processes", ("ps aux", "ps -ef", "ps -eo pid,comm,args", "ps -p <pid>"), _ps),
-    Rule("kill", "stop a process by its ID", ("kill <pid>", "kill -TERM <pid>", "kill -9 <pid>"), _kill),
-    Rule("lsof", "which processes have a file or directory open", ("lsof +D .", "lsof -p <pid>", "lsof <file>"), _lsof),
-    Rule("fuser", "which processes are using a file or directory", ("fuser -v .", "fuser <file>"), _fuser),
-    Rule("chmod", "change who may read or write files in this room", ("chmod 644 <file>", "chmod g-w <file>", "chmod 644 *"), _chmod, glob_args=True),
-    Rule("chown", "change who owns files in this room", ("chown root:root <file>", "chown root:root *"), _chown, glob_args=True),
-    Rule("grep", "keep only matching lines (after |)", ("ps aux | grep sleep", "grep root passwd"), _grep, glob_args=True),
-    Rule("pwd", "the room you are in", ("pwd",), _no_args("pwd")),
-    Rule("id", "which user commands run as", ("id",), _no_args("id")),
-    Rule("help", "this list", ("help",), local=True),
+    Rule("ls", "list a room (fast travel to its doors)", ("ls", "ls -a", "ls -l", "ls -la /proc/<pid>/cwd"), _ls, glob_args=True, page=('Lists what is in a room (a directory).', '[ls -a] -a also shows hidden files: names starting with a dot. Clues hide that way.', "[ls -l] -l shows each file's owner and permissions (who may change it).", 'Plain ls in a room lets you walk to any of its doors by pressing a key.')),
+    Rule("cd", "walk to a room by name, even one with no door drawn", ("cd <name>", "cd ..", "cd /etc"), local=True, page=('Walks to another room by name, even one with no door drawn.', 'cd .. goes up one room; cd /etc goes straight to the vault.', 'Threats can only be stopped from the room they stand in.')),
+    Rule("cat", "show a file", ("cat <file>",), _paths_only("cat"), glob_args=True, page=('Shows what a file says. Use it on clue files: cat .corruptor',)),
+    Rule("head", "show the start of a file", ("head <file>", "head -n 5 <file>"), _head_tail("head"), glob_args=True, page=('Shows the first lines of a file. -n 5 shows five.',)),
+    Rule("tail", "show the end of a file", ("tail <file>", "tail -n 5 <file>"), _head_tail("tail"), glob_args=True, page=('Shows the last lines of a file. -n 5 shows five.',)),
+    Rule("stat", "a file's permissions, owner and size", ("stat <file>",), _stat, glob_args=True, page=("Shows one file's permissions, owner, group and size.",)),
+    Rule("readlink", "where a link points", ("readlink /proc/<pid>/cwd",), _readlink, page=('Shows where a link points.', 'readlink /proc/<pid>/cwd names the room a process stands in.')),
+    Rule("ps", "list running processes", ("ps aux", "ps -ef", "ps -eo pid,comm,args", "ps -p <pid>"), _ps, page=('Lists running processes. Each has a process ID (PID).', 'ps aux: every process, with its command.', "[ps -ef] ps -ef: also shows PPID, the parent's ID: who started it.", '[| grep] ps aux | grep <name> keeps only lines that mention <name>.')),
+    Rule("kill", "stop a process by its ID", ("kill <pid>", "kill -TERM <pid>", "kill -9 <pid>"), _kill, page=('Sends a signal to a process, by its PID. Plain kill asks it to stop (TERM).', 'You must stand in the same room as the process.', '[kill -SIGNAL] kill -<SIGNAL> <pid> sends another signal, e.g. kill -USR1 <pid>.', '[kill -SIGNAL] Some threats obey only one signal; a clue names it. Any other may set them off.')),
+    Rule("lsof", "which processes have a file or directory open", ("lsof +D .", "lsof -p <pid>", "lsof <file>"), _lsof, page=('Lists processes that have files or rooms open.', 'lsof +D . : every process using this room.')),
+    Rule("fuser", "which processes are using a file or directory", ("fuser -v .", "fuser <file>"), _fuser, page=('Names the processes using a file or room.', 'fuser -v . : who is in this room right now, with their PIDs.')),
+    Rule("chmod", "change who may read or write files in this room", ("chmod 644 <file>", "chmod g-w <file>", "chmod 644 *"), _chmod, glob_args=True, page=('Changes who may read or write files in this room.', '644 = only the owner may write. Threats need write access to harm a file.', 'Works only on files in the room you stand in.')),
+    Rule("chown", "change who owns files in this room", ("chown root:root <file>", "chown root:root *"), _chown, glob_args=True, page=('Changes who owns files in this room.', 'chown root:root <file> takes a file back from the agent.', '[chmod] Seal a file: chown root:root <file>, then chmod 644 <file>.')),
+    Rule("grep", "keep only matching lines (after |)", ("ps aux | grep sleep", "grep root passwd"), _grep, glob_args=True, page=('Keeps only the lines that match. Use it after | : ps aux | grep keeper',)),
+    Rule("pwd", "the room you are in", ("pwd",), _no_args("pwd"), page=('Prints the room you are in.',)),
+    Rule("id", "which user commands run as", ("id",), _no_args("id"), page=('Shows which user your commands run as (root).',)),
+    Rule("help", "this list", ("help", "help <command>"), local=True, page=('help lists every command. man <command> opens its page here.',)),
+    Rule("skip", "skip the current lesson (you keep its spells)", ("skip",), local=True,
+         page=("During a lesson, skip ends it at once. You still learn its spells.",)),
+    Rule("man", "a command's page in your spell book", ("man <command>", "<command> --help"), local=True,
+         page=("Opens a command's page in your spell book: what it is for here, and how to use it.",
+               "Also: <command> --help, or help <command>.")),
 )}
 
 # Commands people reach for that fsck refuses, with what to do instead.
@@ -323,8 +330,81 @@ def _check_one(words: list[str], rules: dict[str, Rule]) -> tuple[Rule, str]:
     return rule, _render(rule, args)
 
 
-def check_player(text: str) -> Check:
-    """Check one line typed in the command bar."""
+MACHINERY = "/opt/fsck"
+MACHINERY_REFUSAL = (f"{MACHINERY} is fsck's own machinery: it holds the attack's settings, so reading it "
+                     "would show you the answer. Find threats the way a defender would: ps, ls -a, clue files.")
+
+
+def _touches_machinery(words: list[str], cwd: str) -> bool:
+    import posixpath
+    for w in words:
+        if w.startswith("-") or w.startswith("+"):
+            continue
+        path = posixpath.normpath(w if w.startswith("/") else posixpath.join(cwd, w))
+        if path == MACHINERY or path.startswith(MACHINERY + "/"):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- spells
+#
+# The player learns commands one lesson at a time (fsck.lessons). A "spell" is
+# a command, or a form of one that a later lesson teaches. These are always
+# known: moving, and asking for help.
+ALWAYS_KNOWN = frozenset({"cd", "help", "skip"})
+
+
+def spells_needed(words: list[str]) -> list[str]:
+    """The spells one checked command uses, e.g. ['ps', 'ps -ef', '| grep']."""
+    parts, current = [], []
+    for w in words:
+        if w == "|":
+            parts.append(current)
+            current = []
+        else:
+            current.append(w)
+    parts.append(current)
+    needed: list[str] = []
+    for i, part in enumerate(parts):
+        if not part:
+            continue
+        name, args = part[0], part[1:]
+        needed.append("| grep" if i > 0 and name == "grep" else name)
+        flags = "".join(a[1:] for a in args if a.startswith("-") and not a[1:].isdigit())
+        if name == "ls":
+            if "a" in flags or "A" in flags:
+                needed.append("ls -a")
+            if "l" in flags:
+                needed.append("ls -l")
+        elif name == "ps" and any(a in ("-ef", "-e", "-eo", "-o", "-p") for a in args):
+            needed.append("ps -ef")
+        elif name == "kill" and args and args[0].startswith("-"):
+            needed.append("kill -SIGNAL")
+    return needed
+
+
+def spell_refusal(words: list[str], known: set[str], taught_in: dict[str, int],
+                  lesson_round: int | None = None) -> str | None:
+    """Why the player cannot cast this yet, or None if they know every spell in it.
+    lesson_round: the lesson running now, if any."""
+    for spell in spells_needed(words):
+        if spell in ALWAYS_KNOWN or spell in known:
+            continue
+        when = taught_in.get(spell)
+        if when is not None and when == lesson_round:
+            later = "Init teaches it later in this lesson."
+        elif when is not None:
+            later = f"Init teaches it in the lesson before round {when}."
+        else:
+            later = "It is not part of this game."
+        return f"You have not learned '{spell}' yet. {later} Type help to see the spells you know."
+    return None
+
+
+def check_player(text: str, cwd: str = "/", known: set[str] | None = None,
+                 taught_in: dict[str, int] | None = None, lesson_round: int | None = None) -> Check:
+    """Check one line typed in the command bar, typed while standing in `cwd`.
+    known: the spells the player has learned (None = everything, e.g. --explore)."""
     text = text.strip()
     if not text:
         return refuse("Type a command, or press Esc to go back to moving.")
@@ -352,6 +432,11 @@ def check_player(text: str) -> Check:
         if parts[1][0] != "grep":
             return refuse("| is allowed only into grep: ps aux | grep sleep", words[0])
 
+    if any(_touches_machinery(p[1:], cwd) for p in parts) or (cwd == MACHINERY or cwd.startswith(MACHINERY + "/")):
+        return refuse(MACHINERY_REFUSAL, parts[0][0])
+
+    if len(words) == 2 and words[1] == "--help" and words[0] in PLAYER_RULES:
+        return Check(True, command=f"man {words[0]}", name="man", local=True)
     first = PLAYER_RULES.get(parts[0][0])
     if first is not None and first.local:
         if len(parts) > 1:
@@ -361,17 +446,65 @@ def check_player(text: str) -> Check:
         rendered = [_check_one(p, PLAYER_RULES)[1] for p in parts]
     except Refused as exc:
         return refuse(exc.message, parts[0][0])
+    if known is not None:
+        reason = spell_refusal(words, known, taught_in or {}, lesson_round)
+        if reason:
+            return refuse(reason, parts[0][0])
     return Check(True, command=" | ".join(rendered), name=parts[0][0])
 
 
-def help_lines() -> list[str]:
-    """The `help` page, written from the rules themselves."""
+_PAGE_TAG = re.compile(r"^\[([^\]]+)\] ")
+
+
+def _fill_form(form: str) -> str:
+    return (form.replace("<pid>", "1234").replace("<file>", "passwd").replace("<name>", "etc")
+            .replace("<command>", "ls").replace("<dir>", "."))
+
+
+def known_forms(rule: Rule, known: set[str] | None) -> list[str]:
+    """The rule's usage forms the player can cast now."""
+    return [f for f in rule.usage
+            if known is None or not spell_refusal(_words(_fill_form(f)), known, {})]
+
+
+def manual_page(name: str, known: set[str] | None = None) -> list[str] | None:
+    """A command's spell book page, or None if fsck has no such command.
+    With `known`, only the parts the player has learned are shown: a lesson
+    that teaches a new form of a command adds to its page."""
+    rule = PLAYER_RULES.get(name)
+    if rule is None:
+        return None
+    lines = [f"{rule.name} - {rule.summary}"]
+    for line in rule.page:
+        tag = _PAGE_TAG.match(line)
+        if tag:
+            if known is not None and tag.group(1) not in known:
+                continue
+            line = line[tag.end():]
+        lines.append(line)
+    forms = known_forms(rule, known)
+    if forms:
+        lines.append("Forms you can use:")
+        lines += [f"  {form}" for form in forms]
+    return lines
+
+
+def help_lines(known: set[str] | None = None, still_to_learn: int = 0) -> list[str]:
+    """The `help` page (your spell book's contents), written from the rules.
+    known None lists everything."""
     width = max(len(n) for n in PLAYER_RULES)
-    lines = ["Commands you can type after /  (one at a time; | only into grep)", ""]
+    lines = ["Your spells: type them after /  (one at a time)", ""]
     for rule in PLAYER_RULES.values():
+        if known is not None and rule.name not in known and rule.name not in ALWAYS_KNOWN | {"man"}:
+            continue
+        forms = known_forms(rule, known)
         lines.append(f"  {rule.name:<{width}}  {rule.summary}")
-        lines.append(f"  {'':<{width}}  e.g. {'   '.join(rule.usage)}")
-    lines += ["", "Moving: walk into a door = cd, step on a file = preview, # = the chest."]
+        if forms:
+            lines.append(f"  {'':<{width}}  e.g. {'   '.join(forms)}")
+    if still_to_learn:
+        lines += ["", f"{still_to_learn} more spells to learn. Init teaches them before the rounds that need them."]
+    lines += ["", "man <command> (or <command> --help) opens a command's page.",
+              "Moving: walk into a door = cd, step on a file = preview, # = the chest."]
     return lines
 
 
@@ -493,11 +626,12 @@ def kill_targets(command: str) -> list[int]:
     return [int(w) for w in words if w.isdigit()]
 
 
-def kill_refusal(pids: list[int], procs) -> str | None:
+def kill_refusal(pids: list[int], procs, room: str | None = None) -> str | None:
     """Why kill must not touch these processes, or None if it may.
 
-    Only processes started against the player (the launcher's tree: threats and
-    decoys) may be killed. The machine's own processes keep the world running:
+    Only processes started against the player (threats, guards, decoys) may be
+    killed, and only from the room they stand in (spec: a threat cannot be
+    killed blind). The machine's own processes keep the world running:
     killing tini's child restarts the whole container and wipes every process,
     which would also be a free reset. fsck's own reading processes are its
     plumbing. procs is the reporter's process list, or None if unreadable.
@@ -509,8 +643,13 @@ def kill_refusal(pids: list[int], procs) -> str | None:
     by_pid = {p.pid: p for p in procs}
     for pid in pids:
         p = by_pid.get(pid)
-        if p is None or p.tree == LAUNCHER_TREE:
+        if p is None:
             continue   # unknown: let kill itself report "no such process"
+        if p.is_attack:
+            if room is not None and p.cwd is not None and p.cwd != room:
+                return (f"Process {pid} is not in this room, so you cannot reach it from here. "
+                        f"Find which room it is in (ls -l /proc/{pid}/cwd, or lsof -p {pid}) and walk there.")
+            continue
         if p.tree == WORLD_TREE:
             return (f"Process {pid} ({p.comm}) keeps this machine running. Killing it restarts the whole "
                     f"world. Only processes started against you can be killed; find them with ps.")

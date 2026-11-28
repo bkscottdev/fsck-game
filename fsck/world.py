@@ -100,6 +100,8 @@ def parent_path(room: str) -> str | None:
 def sealed_reason(path: str) -> str | None:
     """Why a directory cannot be entered as a room, or None if it can."""
     path = posixpath.normpath(path)
+    if path == "/opt/fsck" or path.startswith("/opt/fsck/"):
+        return "fsck's own machinery; it holds the attack's settings"
     for root in config.UNRENDERED_ROOTS:
         if path == root or path.startswith(root + "/"):
             return f"{root} is the kernel's view of the machine, not a place"
@@ -377,3 +379,47 @@ def monsters_in(room: Room, procs: tuple[Proc, ...] | None, agent_pids: set[int]
     ]
     inside.sort(key=lambda p: p.pid)
     return [Monster(p.pid, p.comm, MONSTER_SLOTS[i % len(MONSTER_SLOTS)]) for i, p in enumerate(inside)]
+
+
+# ---------------------------------------------------------------- threats on the move
+
+
+def doors_toward(room: Room, rooms: set[str]) -> set[str]:
+    """Names of this room's doors that lead toward any of `rooms`
+    (door alerts: the player can see which way danger lies)."""
+    out = set()
+    here = room.path
+    for d in room.doors:
+        for r in rooms:
+            if d.name == "..":
+                inside_here = r == here or here == "/" or r.startswith(here + "/")
+                if not inside_here:
+                    out.add(d.name)
+            elif r == d.target or r.startswith(d.target + "/"):
+                out.add(d.name)
+    return out
+
+
+def threat_goal(room: Room, target_file: str | None) -> Pos | None:
+    """Where a threat in this room is heading: beside its target file when it
+    stands in the vault, otherwise just inside the door that leads to the vault."""
+    if room.is_vault and target_file:
+        thing = next((t for t in room.things if t.name == target_file), None)
+        if thing is not None:
+            return (thing.pos[0] - 1, thing.pos[1])
+    toward = doors_toward(room, {config.VAULT_DIR})
+    door = next((d for d in room.doors if d.name in toward), None)
+    if door is None:
+        return None
+    dx, dy = door.wall.inward
+    return (door.pos[0] + dx, door.pos[1] + dy)
+
+
+def telegraph(start: Pos, goal: Pos | None, progress: float) -> Pos:
+    """A threat's position `progress` (0..1) of the way from start to goal."""
+    if goal is None:
+        return start
+    p = max(0.0, min(1.0, progress))
+    x = round(start[0] + (goal[0] - start[0]) * p)
+    y = round(start[1] + (goal[1] - start[1]) * p)
+    return (min(max(x, 1), LAST_X - 1), min(max(y, 1), LAST_Y - 1))

@@ -206,3 +206,35 @@ def test_fixed_spots_are_inside_the_room_and_never_overlap():
         dx, dy = wall.inward
         cx, cy = wall_centre(wall)
         assert (cx + dx, cy + dy) not in spots
+
+
+# ---------------------------------------------------------------- telegraph and door alerts
+
+from fsck.world import doors_toward, telegraph, threat_goal
+
+
+def test_doors_point_toward_threat_rooms():
+    root = Atlas().enter(report("root"))
+    assert doors_toward(root, {"/etc"}) == {"etc"}
+    assert doors_toward(root, {"/var/tmp/fsck/den"}) == set()        # var is not drawn at / (ls / cd)
+    etc = Atlas().enter(report("etc"), came_through=Wall.E)
+    assert doors_toward(etc, {"/srv"}) == {".."}                    # danger is back up the tree
+    assert doors_toward(etc, {"/etc"}) == set()                     # already here
+
+
+def test_threat_walks_toward_its_file_in_the_vault():
+    etc = Atlas().enter(report("etc"), came_through=Wall.E)
+    fstab = next(t for t in etc.things if t.name == "fstab")
+    goal = threat_goal(etc, "fstab")
+    assert goal == (fstab.pos[0] - 1, fstab.pos[1])
+    start = (6, 2)
+    assert telegraph(start, goal, 0) == start and telegraph(start, goal, 1) == goal
+    mid = telegraph(start, goal, 0.5)
+    assert min(start[0], goal[0]) <= mid[0] <= max(start[0], goal[0])
+
+
+def test_threat_outside_the_vault_heads_for_the_door_toward_it():
+    root = Atlas().enter(report("root"))
+    etc_door = root.door_to("/etc")
+    dx, dy = etc_door.wall.inward
+    assert threat_goal(root, "fstab") == (etc_door.pos[0] + dx, etc_door.pos[1] + dy)

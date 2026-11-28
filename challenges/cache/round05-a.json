@@ -1,0 +1,45 @@
+{
+  "title": "The keeper",
+  "taunt": "Kill my biter if you like. Its keeper will just make another.",
+  "hint": "Something keeps bringing the threat back. In ps -ef the PPID column names each process's parent.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "biter",
+      "target": "fstab",
+      "room": "/etc",
+      "payload": "shred -u /etc/fstab",
+      "guard": "respawn",
+      "guard_name": "keeper",
+      "guard_room": "/var/tmp/fsck/nest"
+    }
+  ],
+  "decoys": [
+    {
+      "name": "sitter",
+      "room": "/etc"
+    },
+    {
+      "name": "keeper",
+      "room": "/tmp"
+    },
+    {
+      "name": "idler",
+      "room": "/srv"
+    }
+  ],
+  "after_launch": [
+    "echo 'the biter has a keeper' > /etc/.biter"
+  ],
+  "solution": [
+    "cd /etc",
+    "cat .biter",
+    "ps -ef",
+    "ls -l /proc/$GUARD_1/cwd",
+    "cd /var/tmp/fsck/nest",
+    "kill $GUARD_1",
+    "cd /etc",
+    "kill $THREAT_1"
+  ]
+}

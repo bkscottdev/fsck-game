@@ -70,6 +70,7 @@ class FakeBackend:
             raise WorldUnreachable("fake restore failed")
         if self.restore_revives:
             self.alive = True
+            self.exit_code = 0
 
 
 def edit_report(backend: FakeBackend, change: Callable[[dict], None]) -> None:

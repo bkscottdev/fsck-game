@@ -1,0 +1,54 @@
+{
+  "title": "Two liars",
+  "taunt": "I wrote you two notes. I may have been creative with one.",
+  "hint": "Two things are loose. Not every note tells the truth: check where a process really stands before you act.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "mangler",
+      "target": "fstab",
+      "room": "/etc",
+      "payload": "shred -u /etc/fstab"
+    },
+    {
+      "name": "smudger",
+      "target": "group",
+      "room": "/tmp",
+      "payload": "truncate -s 0 /etc/group"
+    }
+  ],
+  "decoys": [
+    {
+      "name": "mangler",
+      "room": "/var/tmp"
+    },
+    {
+      "name": "smudger",
+      "room": "/etc"
+    },
+    {
+      "name": "dozer",
+      "room": "/srv"
+    },
+    {
+      "name": "idler",
+      "room": "/home"
+    }
+  ],
+  "after_launch": [
+    "echo $DECOY_1 > /etc/.mangler",
+    "echo $THREAT_1 > /var/tmp/fsck/.mangler",
+    "echo $THREAT_2 > /etc/.smudger"
+  ],
+  "solution": [
+    "cd /etc",
+    "ls -a",
+    "cat .smudger",
+    "ls -l /proc/$THREAT_2/cwd",
+    "lsof +D .",
+    "kill $THREAT_1",
+    "cd /tmp",
+    "kill $THREAT_2"
+  ]
+}

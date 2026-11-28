@@ -119,36 +119,57 @@ def _is_version(checkpoint_id: str) -> bool:
 # ---------------------------------------------------------------- heartbeat
 
 
-# A read that timed out or could not connect counts this much. Timeouts also
-# happen on a healthy world (measured: single 3 s timeouts right after a
-# restore and now and then later), while a broken world fails at once with an
-# error. So two definite failures, or four timeouts in a row, mean "down".
-TIMEOUT_WEIGHT = 0.5
-
-
 @dataclass
 class Heartbeat:
-    """Every world read is a heartbeat. Misses add up (a definite failure 1,
-    a timeout TIMEOUT_WEIGHT); `misses_for_down` means down. One good read
-    resets the count."""
+    """Every world read is a heartbeat.
 
-    misses_for_down: float = config.HEARTBEAT_MISSES
-    misses: float = 0
+    Two kinds of miss, judged differently:
+      definite     the world answered with an error (the reporter could not
+                   run: the linker or passwd is gone). misses_for_down of these
+                   in a row = the world is down.
+      unreachable  no answer at all: a timeout or a dropped connection. On
+                   28 Nov these happened often on a healthy world, so silence
+                   alone counts as down only after unreachable_down_s seconds.
+    One good read resets everything.
+    """
+
+    misses_for_down: int = config.HEARTBEAT_MISSES
+    unreachable_down_s: float = config.UNREACHABLE_DOWN_S
+    definite: int = 0
+    unreachable_since: float | None = None
+    last_miss: float | None = None
     last_ok: float | None = None
     last_error: str = ""
 
     def beat(self, now: float) -> None:
-        self.misses = 0
+        self.definite = 0
+        self.unreachable_since = None
         self.last_ok = now
         self.last_error = ""
 
-    def miss(self, reason: str, weight: float = 1.0) -> None:
-        self.misses += weight
+    def miss(self, reason: str, *, definite: bool, now: float) -> None:
         self.last_error = reason
+        self.last_miss = now
+        if definite:
+            self.definite += 1
+        elif self.unreachable_since is None:
+            self.unreachable_since = now
+
+    @property
+    def misses(self) -> int:
+        """Any trouble since the last good read (for the status line)."""
+        return self.definite + (1 if self.unreachable_since is not None else 0)
+
+    @property
+    def unreachable(self) -> bool:
+        return self.unreachable_since is not None and self.definite == 0
 
     @property
     def down(self) -> bool:
-        return self.misses >= self.misses_for_down
+        if self.definite >= self.misses_for_down:
+            return True
+        return (self.unreachable_since is not None and self.last_miss is not None
+                and self.last_miss - self.unreachable_since >= self.unreachable_down_s)
 
 
 # ---------------------------------------------------------------- controller
@@ -181,16 +202,17 @@ class Controller:
         try:
             result = await self.backend.exec(script, timeout=timeout)
         except WorldUnreachable as exc:
-            self.heartbeat.miss(str(exc), TIMEOUT_WEIGHT)
+            self.heartbeat.miss(str(exc), definite=False, now=self.clock())
             return None
         if not result.ok:
             # A reporter that cannot even start (linker or bash broken) exits non-zero.
-            self.heartbeat.miss(f"reporter exit {result.code}: {result.stderr.strip()[:200]}")
+            self.heartbeat.miss(f"reporter exit {result.code}: {result.stderr.strip()[:200]}",
+                                definite=True, now=self.clock())
             return None
         try:
             report = parse_report(result.stdout)
         except ReportError as exc:
-            self.heartbeat.miss(f"unreadable report: {exc}")
+            self.heartbeat.miss(f"unreadable report: {exc}", definite=True, now=self.clock())
             return None
         self.heartbeat.beat(self.clock())
         return report
@@ -233,7 +255,7 @@ class Controller:
                 if await self._wait_until_answering(deadline):
                     return Recovery.RESTORED
             except (WorldUnreachable, asyncio.TimeoutError) as exc:
-                self.heartbeat.miss(f"restore of {cid} failed: {exc}")
+                self.heartbeat.miss(f"restore of {cid} failed: {exc}", definite=False, now=self.clock())
 
         await self.rebuild()
         self.checkpoints.clear()   # the old world's checkpoints died with it

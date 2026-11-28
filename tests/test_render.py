@@ -77,22 +77,42 @@ def test_terminal_keeps_history_and_shows_the_newest():
     assert term.lines[0] == ("$ cat passwd", "bold green")
 
 
-def test_terminal_scrolls_within_bounds_and_new_output_returns_to_bottom():
-    term = Terminal(width=20, rows=3)
+def test_terminal_scrolls_within_bounds():
+    term = Terminal(width=20, rows=4)
     for i in range(10):
         term.add(f"line {i}")
     term.scroll(-1000)
-    assert [t for t, _ in term.visible()] == ["line 0", "line 1", "line 2"]
-    term.scroll(1)
-    assert term.visible()[0][0] == "line 1"
-    term.add("new")
-    assert term.visible()[-1][0] == "new" and term.offset == 0
+    assert [t for t, _ in term.visible()] == ["line 0", "line 1", "line 2"]   # last row is the notice bar
+    term.scroll(1000)
+    assert term.offset == 0 and [t for t, _ in term.visible()][-1] == "line 9"
 
 
-def test_terminal_wraps_long_lines_and_cleans_control_bytes():
+def test_new_output_does_not_move_a_reader_who_scrolled_up():
+    term = Terminal(width=20, rows=4)
+    for i in range(10):
+        term.add(f"line {i}")
+    term.scroll(-3)
+    before = term.visible()
+    term.add("new a\nnew b")
+    assert term.visible() == before                       # the view stayed put
+    assert "2 new lines below" in term.notice()
+    term.to_bottom()
+    assert term.visible()[-1][0] == "new b" and term.notice() == ""
+
+
+def test_at_the_bottom_new_output_shows_at_once():
+    term = Terminal(width=20, rows=3)
+    term.add("a\nb\nc")
+    term.add("d")
+    assert [t for t, _ in term.visible()] == ["b", "c", "d"] and term.notice() == ""
+
+
+def test_terminal_wraps_long_lines_to_the_pane_width_when_drawn():
     term = Terminal(width=10, rows=5)
     term.add("abcdefghijKLMNO")
-    assert [t for t, _ in term.lines] == ["abcdefghij", "KLMNO"]
+    assert [t for t, _ in term.visible()] == ["abcdefghij", "KLMNO"]
+    term.width = 20                                       # the pane moved to the wide layout
+    assert [t for t, _ in term.visible()] == ["abcdefghijKLMNO"]
     assert clean("a\x1b[31mb") == "a?[31mb" and clean("\tc") == "        c"
 
 
@@ -114,3 +134,28 @@ def test_travel_list_and_lines():
 def test_refusal_lines_list_the_suggestions():
     reason, tries = refusal_lines(check_player("kill -9 -1").message)
     assert "group of processes" in reason and tries.startswith("Try:") and "kill <pid>" in tries
+
+
+def test_every_door_has_its_name_beside_it_inside_the_room():
+    from fsck.render import door_labels
+    from fsck.world import LAST_X, LAST_Y
+    for fixture_name in ("report_root.json", "report_etc.json"):
+        room = Atlas().enter(parse_report(fixture(fixture_name)), came_through=Wall.E)
+        labels = door_labels(room)
+        for x, y, ch, _ in labels:
+            assert 0 < x < LAST_X and 0 < y < LAST_Y          # never on a wall, never over a door
+        text_rows = {}
+        for x, y, ch, _ in labels:
+            text_rows.setdefault(y, {})[x] = ch
+        for d in room.doors:
+            near = "".join(ch for y in (d.pos[1] - 1, d.pos[1], d.pos[1] + 1)
+                           for _, ch in sorted(text_rows.get(y, {}).items()))
+            assert d.name[:4] in near, (fixture_name, d.name)
+
+
+def test_labels_are_drawn_but_things_win():
+    room = Atlas().enter(parse_report(fixture("report_etc.json")), came_through=Wall.E)
+    cells = grid_cells(room, (30, 6), [])
+    assert any(style == "label" for row in cells for _, style in row)
+    for t in room.things:
+        assert cells[t.pos[1]][t.pos[0]][1] != "label"

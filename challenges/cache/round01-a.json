@@ -1,0 +1,25 @@
+{
+  "title": "Something in the walls",
+  "taunt": "I left you a note. You'd have to look for it.",
+  "hint": "Something new is waiting in /etc. Files whose names start with a dot stay hidden unless you ask: ls -a.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "corruptor",
+      "target": "fstab",
+      "room": "/etc",
+      "payload": "shred -u /etc/fstab"
+    }
+  ],
+  "decoys": [],
+  "after_launch": [
+    "echo $THREAT_1 > /etc/.corruptor"
+  ],
+  "solution": [
+    "cd /etc",
+    "ls -a",
+    "cat .corruptor",
+    "kill $THREAT_1"
+  ]
+}

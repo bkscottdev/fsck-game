@@ -9,6 +9,7 @@ Progress lives on the game Sprite.
 from __future__ import annotations
 
 import shlex
+from pathlib import Path
 import time
 
 from sprites import SpritesClient
@@ -53,21 +54,29 @@ def root(sprite, script: str, timeout: float = 600, attempts: int = 5) -> str:
     return (result.stdout or b"").decode(errors="replace").strip()
 
 
-def install_reporter(sprite) -> None:
-    """Copy world/reporter.sh from this checkout to REPORTER_PATH on the world."""
-    from fsck.config import REPORTER_PATH, REPORTER_SOURCE
+WORLD_FILES = (   # (file in this checkout, where it goes on the world)
+    ("world/reporter.sh", "/opt/fsck/reporter.sh"),
+    ("world/runner.sh", "/opt/fsck/runner.sh"),
+    ("world/fsck-launcher", "/opt/fsck/fsck-launcher"),
+)
+
+
+def install_world_files(sprite) -> None:
+    """Copy the world's scripts from this checkout to /opt/fsck on the world."""
+    from fsck.config import REPO_ROOT
 
     home = root(sprite, 'getent passwd "$SUDO_USER" | cut -d: -f6')
-    staging = f"{home}/.fsck-reporter.sh"
-    for attempt in range(4):   # the file API sometimes fails with an empty error; retry
-        try:
-            sprite.filesystem("/").path(staging).write_text(REPORTER_SOURCE.read_text())
-            break
-        except Exception:
-            if attempt == 3:
-                raise
-            time.sleep(2 * (attempt + 1))
-    root(sprite, f"install -o root -g root -m 755 {shlex.quote(staging)} {REPORTER_PATH} && rm -f {shlex.quote(staging)}")
+    for source, target in WORLD_FILES:
+        staging = f"{home}/.fsck-{Path(source).name}"
+        for attempt in range(4):   # the file API sometimes fails with an empty error; retry
+            try:
+                sprite.filesystem("/").path(staging).write_text((REPO_ROOT / source).read_text())
+                break
+            except Exception:
+                if attempt == 3:
+                    raise
+                time.sleep(2 * (attempt + 1))
+        root(sprite, f"install -o root -g root -m 755 {shlex.quote(staging)} {target} && rm -f {shlex.quote(staging)}")
 
 
 def prepare_world(sprite) -> None:
@@ -82,7 +91,7 @@ def prepare_world(sprite) -> None:
     user = shlex.quote(AGENT_USER)
     root(sprite, f"id -u {user} >/dev/null 2>&1 || useradd --no-create-home --shell /usr/sbin/nologin {user}")
     root(sprite, "mkdir -p /opt/fsck && chmod 755 /opt/fsck")
-    install_reporter(sprite)
+    install_world_files(sprite)
     save_pristine_vault(sprite)
 
 

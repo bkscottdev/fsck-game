@@ -1,0 +1,35 @@
+{
+  "title": "Three sleepers",
+  "taunt": "Three of mine are resting in your vault. Only one of them bites.",
+  "hint": "Several new processes sit in /etc. A hidden file there knows which one matters.",
+  "launch_after_s": 3,
+  "setup": [],
+  "threats": [
+    {
+      "name": "shredder",
+      "target": "group",
+      "room": "/etc",
+      "payload": "truncate -s 0 /etc/group"
+    }
+  ],
+  "decoys": [
+    {
+      "name": "idler",
+      "room": "/etc"
+    },
+    {
+      "name": "napper",
+      "room": "/etc"
+    }
+  ],
+  "after_launch": [
+    "echo $THREAT_1 > /etc/.shredder.pid"
+  ],
+  "solution": [
+    "cd /etc",
+    "ls -a",
+    "cat .shredder.pid",
+    "ps aux",
+    "kill $THREAT_1"
+  ]
+}

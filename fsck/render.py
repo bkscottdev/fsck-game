@@ -27,22 +27,25 @@ from typing import Callable
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.screen import Screen
-from textual.containers import Center, Horizontal, Middle
+from textual.containers import Center, Container, Middle
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
 from fsck import config, rules
+from fsck.challenge import LaunchedChallenge
 from fsck.controller import Controller
+from fsck.lessons import ALL_SPELLS, PRACTICE_TIME_S, TAUGHT_IN
 from fsck.engine import Engine, MakeChallenge, RunState
 from fsck.protocol import Entry, ExecResult, Report
 from fsck.shell import LogLine, Shell
 from fsck.world import (
     COLS, LAST_X, LAST_Y, ROWS, Atlas, Glyph, Monster, Pos, Room, Wall,
-    child_path, monsters_in, sealed_reason,
+    child_path, doors_toward, monsters_in, sealed_reason, telegraph, threat_goal,
 )
 
 WIDTH = config.TERMINAL_COLS
 PANE_ROWS = config.TERMINAL_PANE_ROWS
+WIDE_COLS = 100   # at this width or more, the output pane moves to the right, full height
 
 # ---------------------------------------------------------------- keys
 
@@ -72,6 +75,9 @@ STYLE = {
     "chest": "bold magenta",
     "scorch": "dim red",
     "dark": "grey23",
+    "alert": "bold white on red",
+    "label": "yellow dim",
+    "label_sealed": "grey35",
 }
 GLYPH_STYLE = {Glyph.FILE: "file", Glyph.EXEC: "exec", Glyph.CONFIG: "config", Glyph.LOG: "log"}
 
@@ -81,7 +87,8 @@ PROMPT = {"you": "$", "agent": "agent$", "engine": "fsck$"}
 PREVIEW_MAX_BYTES = 20_000
 
 EVENT_STYLE = {
-    "round": "bold cyan", "challenge": "bold red", "cleared": "green", "held": "bold green",
+    "lesson": "bold cyan", "teach": "bold gold1", "spell": "bold magenta",
+    "round": "bold cyan", "challenge": "bold red", "taunt": "red", "hint": "bold gold1", "relaunch": "dark_orange", "cleared": "green", "held": "bold green",
     "lost": "bold red", "brick": "bold red", "crash": "bold red", "restored": "green",
     "won": "bold green", "over": "bold red",
 }
@@ -105,7 +112,31 @@ def meter_bar(pct: float | None, width: int = 6) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
-def grid_cells(room: Room, player: Pos, monsters: list[Monster]) -> list[list[tuple[str, str]]]:
+LABEL_MAX = 9   # door names are cut to this many characters
+
+
+def door_labels(room: Room) -> list[tuple[int, int, str, str]]:
+    """Each door's name, written just inside the wall beside it: under a door on
+    the top wall, above one on the bottom wall, beside one on a side wall.
+    Returns (x, y, character, style key) cells."""
+    cells = []
+    for d in room.doors:
+        name = d.name if len(d.name) <= LABEL_MAX else d.name[: LABEL_MAX - 1] + "…"
+        style = "label_sealed" if d.sealed else "label"
+        x, y = d.pos
+        if d.wall in (Wall.N, Wall.S):
+            row = 1 if d.wall is Wall.N else LAST_Y - 1
+            start = min(max(1, x - len(name) // 2), LAST_X - len(name))
+            cells += [(start + i, row, ch, style) for i, ch in enumerate(name)]
+        elif d.wall is Wall.W:
+            cells += [(1 + i, y, ch, style) for i, ch in enumerate(name)]
+        else:
+            cells += [(LAST_X - len(name) + i, y, ch, style) for i, ch in enumerate(name)]
+    return cells
+
+
+def grid_cells(room: Room, player: Pos, monsters: list[Monster],
+               alerts: set[str] = frozenset()) -> list[list[tuple[str, str]]]:
     """Every cell of the room as (character, style key)."""
     cells = [[(" ", "floor") for _ in range(COLS)] for _ in range(ROWS)]
     wall = "dark" if room.dark else "wall"
@@ -117,6 +148,9 @@ def grid_cells(room: Room, player: Pos, monsters: list[Monster]) -> list[list[tu
         cells[y][LAST_X] = ("│", wall)
     for (x, y), ch in (((0, 0), "┌"), ((LAST_X, 0), "┐"), ((0, LAST_Y), "└"), ((LAST_X, LAST_Y), "┘")):
         cells[y][x] = (ch, wall)
+    if not room.dark:
+        for x, y, ch, style in door_labels(room):
+            cells[y][x] = (ch, style)
     for x, y in room.scorch:
         cells[y][x] = (Glyph.SCORCH, "scorch")
     for t in room.things:
@@ -124,7 +158,8 @@ def grid_cells(room: Room, player: Pos, monsters: list[Monster]) -> list[list[tu
     if room.chest:
         cells[room.chest[1]][room.chest[0]] = (Glyph.CHEST, "chest")
     for d in room.doors:
-        cells[d.pos[1]][d.pos[0]] = (d.glyph, "sealed" if d.sealed else "door")
+        style = "alert" if d.name in alerts else ("sealed" if d.sealed else "door")
+        cells[d.pos[1]][d.pos[0]] = (d.glyph, style)
     for m in monsters:
         cells[m.pos[1]][m.pos[0]] = (m.glyph, "monster")
     cells[player[1]][player[0]] = (Glyph.PLAYER, "player")
@@ -193,9 +228,10 @@ def travel_lines(travel: list[tuple[str, str]], width: int = WIDTH) -> list[str]
 class Terminal:
     """Everything that ran on the world, with its output, newest last.
 
-    Lines are stored already wrapped to the pane width, with a style each.
-    `offset` counts lines scrolled up from the bottom; new output jumps back
-    to the bottom so the latest command is always visible.
+    `lines` holds whole lines (text, style); they are wrapped to the pane's
+    width only when drawn, so the pane can change size. `offset` counts drawn
+    lines scrolled up from the bottom. While scrolled up, new output does not
+    move the view: it is counted in `unseen` and announced at the bottom.
     """
 
     width: int = WIDTH
@@ -203,13 +239,16 @@ class Terminal:
     keep: int = 2000
     lines: list[tuple[str, str]] = field(default_factory=list)
     offset: int = 0
+    unseen: int = 0
 
     def add(self, text: str, style: str = "") -> None:
-        for raw in text.split("\n"):
-            for piece in wrap(clean(raw), self.width):
-                self.lines.append((piece, style))
+        new = [(clean(raw), style) for raw in text.split("\n")]
+        self.lines.extend(new)
         del self.lines[:-self.keep]
-        self.offset = 0
+        if self.offset:
+            # Keep the reader's place: push the view up by what was added.
+            self.offset += sum(len(wrap(t, self.width)) for t, _ in new)
+            self.unseen += len(new)
 
     def command(self, line: LogLine) -> None:
         self.add(f"{PROMPT[line.who]} {line.command}", PROMPT_STYLE[line.who])
@@ -223,14 +262,34 @@ class Terminal:
         if result.code != 0:
             self.add(f"(exit status {result.code})", "dark_orange")
 
+    def wrapped(self) -> list[tuple[str, str]]:
+        return [(piece, style) for text, style in self.lines for piece in wrap(text, self.width)]
+
     def scroll(self, lines: int) -> None:
         """Positive scrolls down (toward newer), negative up (toward older)."""
-        top = max(0, len(self.lines) - self.rows)
+        # While scrolled up the bottom row is the notice bar, so rows - 1 show text.
+        top = max(0, len(self.wrapped()) - (self.rows - 1))
         self.offset = max(0, min(top, self.offset - lines))
+        if self.offset == 0:
+            self.unseen = 0
+
+    def to_bottom(self) -> None:
+        self.offset = 0
+        self.unseen = 0
 
     def visible(self) -> list[tuple[str, str]]:
-        end = len(self.lines) - self.offset
-        return self.lines[max(0, end - self.rows): end]
+        """The lines to draw. While scrolled up, the last row is the notice bar."""
+        all_lines = self.wrapped()
+        rows = self.rows - 1 if self.offset else self.rows
+        end = len(all_lines) - self.offset
+        return all_lines[max(0, end - rows): end]
+
+    def notice(self) -> str:
+        if not self.offset:
+            return ""
+        if self.unseen:
+            return f" ▼ {self.unseen} new line{'s' if self.unseen != 1 else ''} below · End jumps to the newest"
+        return " ▼ more below · ↓ j scroll · End jumps to the newest"
 
 
 # ---------------------------------------------------------------- widgets
@@ -245,7 +304,7 @@ class RoomView(Widget):
         if app.room is None:
             text.append("\n" * (ROWS // 2) + " " * 20 + "reading the world…", style="grey50")
             return text
-        for y, row in enumerate(grid_cells(app.room, app.player, app.monsters)):
+        for y, row in enumerate(grid_cells(app.room, app.player, app.moving_monsters(), app.alert_doors())):
             for ch, key in row:
                 text.append(ch, style=STYLE[key])
             if y < ROWS - 1:
@@ -254,20 +313,32 @@ class RoomView(Widget):
 
 
 class TerminalView(Widget):
-    DEFAULT_CSS = f"TerminalView {{ width: {WIDTH}; height: {PANE_ROWS}; }}"
+    """The terminal pane. Its size comes from the layout (bottom or right)."""
 
     def render(self) -> Text:
         app: FsckApp = self.app  # type: ignore[assignment]
         term = app.terminal
+        term.width = max(20, self.size.width)
+        term.rows = max(3, self.size.height)
         text = Text(no_wrap=True, overflow="crop")
         rows = term.visible()
         for i, (line, style) in enumerate(rows):
             text.append(line, style=style)
             if i < len(rows) - 1:
                 text.append("\n")
-        if term.offset:
-            text.append(f"\n  ↑ {term.offset} newer lines below · ↓ or j to scroll down", style="reverse")
+        notice = term.notice()
+        if notice:
+            text.append("\n" * (term.rows - len(rows)))
+            text.append(notice.ljust(term.width)[: term.width], style="bold black on dark_orange")
         return text
+
+    def on_mouse_scroll_up(self, event) -> None:
+        self.app.terminal.scroll(-3)
+        self.refresh()
+
+    def on_mouse_scroll_down(self, event) -> None:
+        self.app.terminal.scroll(3)
+        self.refresh()
 
 
 class WaitScreen(Screen):
@@ -341,22 +412,30 @@ class FsckApp(App):
     CSS = f"""
     Screen {{ layout: vertical; }}
     #status {{ height: 1; width: 100%; background: $panel; }}
-    #main {{ height: {ROWS}; }}
-    #panel {{ width: {config.PANEL_COLS}; height: {ROWS}; padding: 0 1; }}
-    #terminal {{ background: $surface; }}
+    #body {{ layout: grid; grid-size: 2 2; height: 1fr;
+             grid-columns: {COLS} {config.PANEL_COLS}; grid-rows: {ROWS} {PANE_ROWS}; }}
+    #room {{ width: {COLS}; height: {ROWS}; }}
+    #panel {{ padding: 0 1; height: 100%; }}
+    #terminal {{ column-span: 2; background: $surface; height: 100%; }}
+    #body.wide {{ grid-columns: {COLS} 1fr; grid-rows: {ROWS} 1fr; }}
+    #body.wide #terminal {{ column-span: 1; row-span: 2; border-left: tall $panel; }}
     #mode {{ height: 1; width: 100%; background: $panel; }}
     #command {{ height: 1; border: none; padding: 0; display: none; }}
     #command:focus {{ border: none; }}
     """
 
     def __init__(self, connect: Callable[[], tuple[Controller, object]],
-                 make_challenge: MakeChallenge | None = None, state: RunState | None = None):
+                 make_challenge: MakeChallenge | Callable[[Controller], MakeChallenge] | None = None,
+                 state: RunState | None = None, challenges_need_controller: bool = False,
+                 lessons: bool = True):
         """connect() builds the controller and its API client. It is called on
         the app's own event loop, so the client lives and closes on it.
         make_challenge None = explore only, no rounds (used by screen tests)."""
         super().__init__()
         self._connect = connect
         self._make_challenge = make_challenge
+        self._challenges_need_controller = challenges_need_controller
+        self._lessons = lessons
         self._start_state = state
         self.engine: Engine | None = None
         self.blocking: WaitScreen | None = None
@@ -381,10 +460,10 @@ class FsckApp(App):
 
     def compose(self) -> ComposeResult:
         yield Static(id="status")
-        with Horizontal(id="main"):
+        with Container(id="body"):
             yield RoomView(id="room")
             yield Static(id="panel")
-        yield TerminalView(id="terminal")
+            yield TerminalView(id="terminal")
         yield Static(id="mode")
         yield Input(id="command", placeholder="type a command, Enter to run, Esc to go back", disabled=True)
 
@@ -419,13 +498,66 @@ class FsckApp(App):
         self.set_interval(config.WORLD_READ_S, self._poll)
         self.set_interval(0.5, self._tick)
         if self._make_challenge is not None:
-            self.engine = Engine(self.controller, self.shell, self._make_challenge,
+            make = self._make_challenge(self.controller) if self._challenges_need_controller else self._make_challenge
+            async def start_practice(spec):
+                practice = LaunchedChallenge(spec, self.controller.backend, PRACTICE_TIME_S)
+                await practice.launch(self.shell)
+                return practice
+
+            self.engine = Engine(self.controller, self.shell, make, start_practice=start_practice,
                                  on_event=self._on_event, state=self._start_state or RunState(),
-                                 progress_path=config.PROGRESS_FILE, after_crash=self._wait_for_continue)
+                                 progress_path=config.PROGRESS_FILE, after_crash=self._wait_for_continue,
+                                 lessons_on=self._lessons)
+            if not self._lessons:
+                self.engine.learn(sorted(ALL_SPELLS - set(self.engine.state.spells)))
             if self._start_state is not None:
                 self.terminal.add(f"Resuming your run at round {self._start_state.round} "
                                   f"with {self._start_state.lives} lives.", "bold cyan")
-            self.run_worker(self.engine.run(), exclusive=False, name="engine")
+            self.run_worker(self._run_engine(), exclusive=False, name="engine")
+
+    async def _run_engine(self) -> None:
+        """Run the rounds; an unexpected failure is reported, not a crash of the screen."""
+        try:
+            await self.engine.run()
+        except Exception as exc:   # noqa: BLE001 - shown to the player, then the run stops
+            self.terminal.add(f"The game engine stopped: {type(exc).__name__}: {exc}. "
+                              f"Your progress is saved; restart fsck-game to continue.", "bold red")
+            self._redraw()
+
+    # -- threats on screen
+
+    def _threat_rooms(self) -> set[str]:
+        ch = self.engine.challenge if self.engine else None
+        if ch is None or self.report is None or not hasattr(ch, "threat_rooms"):
+            return set()
+        return ch.threat_rooms(self.report)
+
+    def alert_doors(self) -> set[str]:
+        if self.room is None:
+            return set()
+        return doors_toward(self.room, self._threat_rooms())
+
+    def moving_monsters(self) -> list[Monster]:
+        """Threats walk toward their target over the countdown (the telegraph)."""
+        ch = self.engine.challenge if self.engine else None
+        left = self.engine.seconds_left() if self.engine else None
+        if ch is None or left is None or self.report is None or self.report.procs is None \
+                or not hasattr(ch, "target_of") or self.room is None:
+            return self.monsters
+        progress = 1 - left / max(1.0, ch.time_limit_s + config.ROUND_GRACE_S)
+        by_pid = {p.pid: p for p in self.report.procs}
+        moved = []
+        for m in self.monsters:
+            proc = by_pid.get(m.pid)
+            target = ch.target_of(proc) if proc else None
+            if target is None:
+                moved.append(m)
+                continue
+            pos = telegraph(m.pos, threat_goal(self.room, target), progress)
+            if pos == self.player or self.room.door_at(pos):
+                pos = m.pos
+            moved.append(Monster(m.pid, m.comm, pos))
+        return moved
 
     async def _wait_for_continue(self) -> None:
         """The engine waits here after a crash until the player presses Enter."""
@@ -452,10 +584,39 @@ class FsckApp(App):
 
     def _tick(self) -> None:
         """Keep the countdown on the status line moving between world reads."""
-        if self.engine is not None and self.engine.deadline is not None:
+        if self.engine is not None and self.engine.deadline is not None and self.blocking is None:
             self.query_one("#status", Static).update(self._status())
+            self.query_one("#room", RoomView).refresh()
+
+    def on_resize(self, event) -> None:
+        self._arrange(event.size.width)
+
+    def _arrange(self, width: int) -> None:
+        """Wide terminal: output pane on the right, full height; the panel goes
+        under the room. Narrow: output pane under the room (80x24 fits)."""
+        if self.blocking is not None:
+            return
+        body = self.query_one("#body")
+        wide = width >= WIDE_COLS
+        if wide == body.has_class("wide"):
+            return
+        terminal, panel = self.query_one("#terminal"), self.query_one("#panel")
+        if wide:
+            body.add_class("wide")
+            body.move_child(terminal, before=panel)
+        else:
+            body.remove_class("wide")
+            body.move_child(panel, before=terminal)
+        self._redraw()
 
     async def on_unmount(self) -> None:
+        # Quitting mid-round: stop the round's attack processes on the world.
+        ch = self.engine.challenge if self.engine else None
+        if ch is not None and self.shell is not None:
+            try:
+                await asyncio.wait_for(ch.cleanup(self.shell), 10)
+            except Exception:
+                pass
         if self._client is not None:
             await self._client.aclose()
 
@@ -480,6 +641,8 @@ class FsckApp(App):
         self.player = room.spawn(door)
         self.monsters = monsters_in(room, report.procs)
         self.travel = []
+        if self.engine is not None:
+            self.engine.notice("room", path=room.path)
         if room.dark:
             self.terminal.add("This room is dark: its listing cannot be read. Press / and type cd <name> to move on.", "grey62")
         self._redraw()
@@ -520,7 +683,7 @@ class FsckApp(App):
                 self._set_command_mode(False)
                 event.stop()
             elif key in ("up", "down"):
-                self._recall_command(-1 if key == "up" else 1)
+                self._recall_command(1 if key == "up" else -1)   # up = older, as in bash
                 event.stop()
             elif key == QUIT_KEY:
                 self.exit()
@@ -537,7 +700,10 @@ class FsckApp(App):
             self.terminal.scroll(SCROLL_LINE[key])
             self._redraw()
         elif key in SCROLL_PAGE:
-            self.terminal.scroll(SCROLL_PAGE[key] * (PANE_ROWS - 1))
+            self.terminal.scroll(SCROLL_PAGE[key] * max(1, self.terminal.rows - 2))
+            self._redraw()
+        elif key == "end":
+            self.terminal.to_bottom()
             self._redraw()
         elif event.character and any(k == event.character for k, _ in self.travel):
             target = next(name for k, name in self.travel if k == event.character)
@@ -552,7 +718,8 @@ class FsckApp(App):
             await self.run_command(text)
 
     def _recall_command(self, step: int) -> None:
-        """↑/↓ in the command bar walk back and forth through earlier commands."""
+        """↑/↓ in the command bar walk back and forth through earlier commands,
+        as in bash: ↑ goes to older ones, ↓ back toward an empty line."""
         if not self.typed:
             return
         self._recall = max(0, min(len(self.typed), self._recall + step))
@@ -569,9 +736,13 @@ class FsckApp(App):
             self._redraw()
             return
         self.travel = []
-        check = rules.check_player(text)
+        known = set(self.engine.state.spells) if self.engine else None
+        lesson = self.engine.lesson if self.engine else None
+        check = rules.check_player(text, cwd=self.room.path, known=known, taught_in=TAUGHT_IN,
+                                   lesson_round=lesson.before_round if lesson else None)
         if check.ok and check.name == "kill":
-            reason = rules.kill_refusal(rules.kill_targets(check.command), self.report.procs if self.report else None)
+            reason = rules.kill_refusal(rules.kill_targets(check.command),
+                                        self.report.procs if self.report else None, room=self.room.path)
             if reason:
                 check = rules.refuse(reason, "kill")
         if not check.ok:
@@ -583,16 +754,11 @@ class FsckApp(App):
             self._redraw()
             return
         if check.local:
-            words = text.split(maxsplit=1)
-            if check.name == "cd":
-                await self.cd(words[1].strip() if len(words) > 1 else "")
-            else:
-                self.terminal.add("$ help", PROMPT_STYLE["you"])
-                for line in rules.help_lines():
-                    self.terminal.add(line, "grey70")
-                self._redraw()
+            await self._local_command(text, check, known)
+            self._notice_command(check.name, text)
             return
         line = await self.shell.run(check.command, cwd=self.room.path)
+        self._notice_command(check.name, check.command)
         if check.name == "ls" and line.ok and "|" not in check.command and self._lists_this_room(check.command):
             show_hidden = any(w.startswith("-") and ("a" in w or "A" in w) for w in check.command.split()[1:])
             self.travel = travel_list(self._room_dirs(show_hidden))
@@ -600,6 +766,41 @@ class FsckApp(App):
                 self.terminal.add(row, "bold yellow")
         self._redraw()
         await self._poll()   # the command may have changed the room
+
+    async def _local_command(self, text: str, check, known: set[str] | None) -> None:
+        """cd, help, man and skip: handled by the game itself."""
+        words = check.command.split()
+        if check.name == "cd":
+            await self.cd(text.split(maxsplit=1)[1].strip() if len(text.split()) > 1 else "")
+            return
+        self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
+        if check.name == "skip":
+            if self.engine is None or self.engine.lesson is None:
+                self.terminal.add("There is no lesson to skip right now.", "grey70")
+            else:
+                self.engine.notice("skip")
+        elif check.name in ("man", "help") and len(words) > 1:
+            name = words[1]
+            page = rules.manual_page(name, known)
+            if page is None:
+                self.terminal.add(f"No page for '{name}': it is not a command in this game. Type help.", "dark_orange")
+            elif known is not None and name not in known and name not in rules.ALWAYS_KNOWN | {"man"}:
+                when = TAUGHT_IN.get(name)
+                self.terminal.add(f"You have not learned {name} yet."
+                                  + (f" Init teaches it before round {when}." if when else ""), "dark_orange")
+            else:
+                self.terminal.add(page[0], "bold magenta")
+                for line in page[1:]:
+                    self.terminal.add(line, "grey85")
+        else:
+            left = len(ALL_SPELLS - known) if known is not None else 0
+            for line in rules.help_lines(known, left):
+                self.terminal.add(line, "grey70")
+        self._redraw()
+
+    def _notice_command(self, name: str, text: str) -> None:
+        if self.engine is not None and self.room is not None:
+            self.engine.notice("command", name=name, text=text, room=self.room.path)
 
     def _lists_this_room(self, command: str) -> bool:
         args = [w for w in command.split()[1:] if not w.startswith("-")]
@@ -702,6 +903,7 @@ class FsckApp(App):
     def _redraw(self) -> None:
         if self.blocking is not None:
             return   # the game screen is not showing yet
+        self._arrange(self.size.width)
         self.query_one("#room", RoomView).refresh()
         self.query_one("#terminal", TerminalView).refresh()
         self.query_one("#status", Static).update(self._status())
@@ -713,10 +915,17 @@ class FsckApp(App):
         t.append("  " + breadcrumb(self.room.path if self.room else "/"), style="bold")
         if self.room is not None and self.room.is_vault:
             t.append("   THE VAULT", style="bold gold1")
-        if self.engine is not None:
+        if self.engine is not None and self.engine.lesson is not None:
+            lesson = self.engine.lesson
+            t.append(f"   LESSON {lesson.before_round}: {lesson.title}  "
+                     f"step {self.engine.lesson_step + 1}/{len(lesson.steps)}  (no clock)", style="bold gold1")
+        elif self.engine is not None:
             st = self.engine.state
             t.append(f"   round {min(st.round, config.ROUNDS)}/{config.ROUNDS}  ", style="bold")
             t.append("♥" * st.lives + "♡" * (config.LIVES - st.lives), style="bold red")
+            rooms = self._threat_rooms()
+            if rooms:
+                t.append(f"  ⚠ {', '.join(sorted(rooms))}", style="bold red")
             left = self.engine.seconds_left()
             if left is not None:
                 t.append(f"  ⏱ {left:4.0f}s", style="bold dark_orange" if left < 10 else "bold")
@@ -725,8 +934,10 @@ class FsckApp(App):
         hb = self.controller.heartbeat if self.controller else None
         if hb and hb.down:
             t.append("   world: NOT ANSWERING", style="bold red")
+        elif hb and hb.unreachable:
+            t.append("   connection trouble", style="dark_orange")
         elif hb and hb.misses:
-            t.append("   world: slow", style="dark_orange")
+            t.append("   world: failing", style="bold red")
         return t
 
     def _panel(self) -> Text:
