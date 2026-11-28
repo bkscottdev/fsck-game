@@ -31,8 +31,16 @@ def world():
 
 
 async def root(world, script: str) -> str:
+    """A root command on the world for test setup. Retries a dropped
+    connection, like the game's own commands do."""
     def go():
-        r = world.run("sudo", "-n", "bash", "-c", script, capture_output=True, timeout=30)
+        for attempt in range(3):
+            try:
+                r = world.run("sudo", "-n", "bash", "-c", script, capture_output=True, timeout=30)
+                break
+            except Exception:
+                if attempt == 2:
+                    raise
         assert r.returncode == 0, (r.stderr or b"").decode()
         return (r.stdout or b"").decode()
     return await asyncio.to_thread(go)

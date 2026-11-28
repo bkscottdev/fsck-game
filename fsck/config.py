@@ -167,6 +167,8 @@ def load_settings() -> Settings:
         game_sprite=env.get("FSCK_GAME_SPRITE", "fsck-game"),
         world_sprite=env.get("FSCK_WORLD_SPRITE", "fsck-world"),
         connector_id=env.get("FSCK_CONNECTOR_ID", ""),
-        model=env.get("FSCK_MODEL", "meta-llama/llama-3.1-8b-instruct"),
+        # Measured 28 Nov over 20 generated challenges: llama-3.3-70b 19/20 valid
+        # (median 1.7 s), gpt-oss-120b 5/10, the spec's llama-3.1-8b 3/10.
+        model=env.get("FSCK_MODEL", "meta-llama/llama-3.3-70b-instruct"),
         rebuild_after_s=float(env.get("FSCK_REBUILD_AFTER_S", "45")),
     )

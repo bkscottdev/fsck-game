@@ -500,11 +500,20 @@ class LaunchedChallenge:
 # ---------------------------------------------------------------- the cache
 
 
-def cached(round_number: int) -> list[Spec]:
-    """Hand-written and previously validated challenges for a round."""
+GENERATED_DIR = Path.home() / ".fsck" / "generated"   # challenges the antagonist wrote that passed
+
+
+def cached(round_number: int, generated: bool = False) -> list[Spec]:
+    """Hand-written challenges for a round (the first is the example given to
+    the antagonist), plus, with generated=True, ones the antagonist wrote earlier."""
     out = []
-    for path in sorted(CACHE_DIR.glob(f"round{round_number:02d}*.json")):
-        out.append(parse_spec(path.read_text()))
+    dirs = [CACHE_DIR] + ([GENERATED_DIR] if generated else [])
+    for d in dirs:
+        for path in sorted(d.glob(f"round{round_number:02d}*.json")):
+            try:
+                out.append(parse_spec(path.read_text()))
+            except ChallengeError:
+                continue
     return out
 
 

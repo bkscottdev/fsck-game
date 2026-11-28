@@ -510,6 +510,8 @@ class FsckApp(App):
                                  lessons_on=self._lessons)
             if not self._lessons:
                 self.engine.learn(sorted(ALL_SPELLS - set(self.engine.state.spells)))
+            if hasattr(make, "prefetch"):
+                make.prefetch(self.engine.state.round)   # write round 1 while the lesson runs
             if self._start_state is not None:
                 self.terminal.add(f"Resuming your run at round {self._start_state.round} "
                                   f"with {self._start_state.lives} lives.", "bold cyan")
@@ -558,6 +560,10 @@ class FsckApp(App):
                 pos = m.pos
             moved.append(Monster(m.pid, m.comm, pos))
         return moved
+
+    def note(self, text: str) -> None:
+        self.terminal.add(text, "grey50")
+        self._redraw()
 
     async def _wait_for_continue(self) -> None:
         """The engine waits here after a crash until the player presses Enter."""
