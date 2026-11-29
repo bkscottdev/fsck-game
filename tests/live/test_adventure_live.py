@@ -120,10 +120,13 @@ async def test_take_the_lesson_then_the_quest(tmp_path, monkeypatch):
         for i, unit in enumerate(lesson.units, 1):
             await until(pilot, lambda: app.adventure.unit_at == (i, len(lesson.units)), 30)
             assert any(l.startswith("Init shows you:") for l in term_text(app))
-            await type_command(pilot, app, f"cd {adventure.PRACTICE_ROOT}/{adventure.slug_of(p.quest.title)}/unit-{i}")
+            folder = f"{adventure.PRACTICE_ROOT}/{adventure.slug_of(p.quest.title)}/unit-{i}"
+            await until(pilot, lambda: app.room.path == folder, 15)        # Init moved the player there
             await type_command(pilot, app, unit.solution.splitlines()[0])
         await until(pilot, lambda: app.adventure.unit_at is None, 30)
         assert set(app.adventure.state.practiced) >= {u.teaches[0] for u in lesson.units}
+        await type_command(pilot, app, "ls")                                # still in the last unit's folder
+        await until(pilot, lambda: any("but this task's files are in" in l for l in term_text(app)), 15)
         await type_command(pilot, app, f"cd {p.folder}")
         for line in p.quest.solution.splitlines():
             if line.strip():

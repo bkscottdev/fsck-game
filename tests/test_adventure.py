@@ -135,3 +135,19 @@ def test_every_plain_example_uses_its_command():
 def test_a_goal_may_not_show_a_placeholder():
     q = dataclasses.replace(sample(), goal="Find the line 'The answer is $ANSWER' and write the number into x.")
     assert any("placeholder" in p for p in quest_problems(q))
+
+
+def test_quoted_text_never_becomes_a_command():
+    # A lesson once taught "Q": quoted text had been replaced by the word Q.
+    assert commands_in('x="$(cat a.txt)"; echo "$x"') == ["cat", "echo"]
+    assert commands_in('echo "$(base64 -d secret.b64)" > out.txt') == ["echo", "base64"]
+    assert commands_in("grep 'a b' f | wc -l") == ["grep", "wc"]
+
+
+def test_outside_the_task_folder():
+    from fsck.adventure import outside
+    f = "/home/adventurer/practice/q/unit-2"
+    assert outside("/home/adventurer/practice/q/unit-1", f)
+    assert outside("/home/adventurer/practice/q/unit-22", f)
+    assert not outside(f, f) and not outside(f + "/", f) and not outside(f + "/scrolls", f)
+    assert not outside(None, f)

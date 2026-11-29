@@ -45,8 +45,12 @@ class Reply:
 
 async def chat(messages: list[dict], *, settings: config.Settings, model: str | None = None,
                timeout: float = 30.0, json_mode: bool = True, temperature: float = 0.9,
-               max_tokens: int = 1800) -> Reply:
-    """Send a chat to the model. Raises LLMError with the reason on any failure."""
+               max_tokens: int = 1800, provider: dict | None = None, think: bool | None = None) -> Reply:
+    """Send a chat to the model. Raises LLMError with the reason on any failure.
+
+    provider: OpenRouter routing; by default Groq first (see below).
+    think: False turns a reasoning model's thinking off (qwen3 took 15-30 s
+    thinking, and judged no better than without)."""
     if not settings.connector_id:
         raise LLMError("no OpenRouter connector configured (FSCK_CONNECTOR_ID)")
     body = {
@@ -57,8 +61,10 @@ async def chat(messages: list[dict], *, settings: config.Settings, model: str | 
         # Groq first, for speed. If Groq is busy, OpenRouter may use another
         # provider of the same model; the key's own limits (zero data
         # retention) still decide which providers are allowed.
-        "provider": {"order": ["Groq"], "allow_fallbacks": True},
+        "provider": provider or {"order": ["Groq"], "allow_fallbacks": True},
     }
+    if think is not None:
+        body["reasoning"] = {"enabled": think}
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     start = time.monotonic()

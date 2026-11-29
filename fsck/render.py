@@ -872,6 +872,9 @@ class FsckApp(App):
             self._redraw()
 
     def _on_adventure_event(self, kind: str, message: str) -> None:
+        if kind == "goto":   # Init moves the player (into a lesson unit's folder)
+            self.run_worker(self.cd(message), group="adventure-goto")
+            return
         if kind == "init":
             self.terminal.add(f"Init: {message}", "bold gold1")
         elif kind == "agent":
@@ -894,7 +897,8 @@ class FsckApp(App):
             name = check.name
             if name == "cd":
                 await self.cd(text.split(maxsplit=1)[1].strip() if len(text.split()) > 1 else ADVENTURE_HOME)
-                self.adventure.notice("command", text=text, output="", cmd=text, ok=True, code=0)
+                self.adventure.notice("command", text=text, output="", cmd=text, ok=True, code=0,
+                                      cwd=self.room.path, moved=True)
                 return
             self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
             if name in ("skip", "quest", "hint", "lesson", "start"):
@@ -921,7 +925,8 @@ class FsckApp(App):
                 self.terminal.add(row, "bold yellow")
         output = (line.result.stdout + line.result.stderr) if line.result else "(the world did not answer)"
         self.adventure.notice("command", text=f"(in {here}) {check.command}", output=output,
-                              cmd=check.command, ok=line.ok, code=line.result.code if line.result else None)
+                              cmd=check.command, ok=line.ok, code=line.result.code if line.result else None,
+                              cwd=here)
         self._redraw()
         await self._poll()
 

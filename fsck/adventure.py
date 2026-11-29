@@ -278,6 +278,18 @@ async def prepare(backend: WorldBackend, q: Quest, folder: str | None = None) ->
     return Prepared(q, folder, _answers(setup.stdout), now.stdout.strip())
 
 
+def outside(cwd: str | None, folder: str) -> bool:
+    """The player stands outside the task's folder (None: not known, so no)."""
+    if not cwd:
+        return False
+    cwd, folder = cwd.rstrip("/") or "/", folder.rstrip("/")
+    return cwd != folder and not cwd.startswith(folder + "/")
+
+
+def wrong_folder(cwd: str, folder: str) -> str:
+    return f"You are in {cwd}, but this task's files are in {folder}. Nothing there changed. Type: cd {folder}"
+
+
 async def player_changes(backend: WorldBackend, p: Prepared) -> str:
     """The files the player has created or changed in the quest folder, with the
     start of each one's contents (for Init's feedback)."""
@@ -447,8 +459,11 @@ async def review_quest(settings: config.Settings, q: Quest) -> list[str]:
     user = f"Goal: {q.goal}\nCheck (bash):\n{q.check}\nIntended solution:\n{q.solution}"
     try:
         reply = await chat([{"role": "system", "content": REVIEW_SYSTEM}, {"role": "user", "content": user}],
-                           settings=settings, model=settings.review_model, timeout=30, temperature=0.1,
-                           max_tokens=1500)
+                           settings=settings, model=settings.review_model, timeout=12, temperature=0.1,
+                           max_tokens=1500, think=False,
+                           # Groq does not serve this model under the key's
+                           # zero-retention rule: take the fastest that does.
+                           provider={"sort": "latency"})
         # Reasoning models may think aloud first: keep only what follows.
         verdict = json_from(re.sub(r"<think>.*?</think>", "", reply.text, flags=re.S))
     except Exception:   # noqa: BLE001 - if the reviewer is unavailable, do not block the quest
@@ -666,6 +681,7 @@ class Adventure:
         self.on_event("lesson", f"Lesson: {lesson.title}  ({n} unit{'s' if n != 1 else ''}; "
                                 f"skip skips a unit, start jumps to the quest)")
         base = f"{PRACTICE_ROOT}/{slug_of(q.title)}"
+        self._log_lesson(q, lesson)
         for i, unit in enumerate(lesson.units, 1):
             self.unit_at = (i, n)
             try:
@@ -676,6 +692,10 @@ class Adventure:
                 self.on_event("note", f"Unit {i} could not be prepared; moving on to the next.")
                 continue
             self.on_event("unit", f"Unit {i}/{n}: {unit.title}")
+            # Each unit has its own files. Playtest 29 Nov: the player stayed in
+            # unit 1's folder, practised on its files, and nothing answered.
+            self.on_event("goto", p.folder)
+            self.on_event("note", f"Init moves you to this unit's folder: {p.folder}")
             self.on_event("init", unit.concept)
             try:
                 with ACTIVITY.doing("Init is running the demo"):
@@ -717,6 +737,14 @@ class Adventure:
         self.on_event("goal", f"{label}: {p.quest.goal}")
         self.on_event("goal", f"Folder: {p.folder}   (cd {p.folder})")
 
+    def _log_lesson(self, q: Quest, lesson: Lesson) -> None:
+        try:
+            QUEST_LOG.mkdir(parents=True, exist_ok=True)
+            name = f"{self.state.count:03d}-{slug_of(q.title)}-lesson.json"
+            (QUEST_LOG / name).write_text(json.dumps(dataclasses.asdict(lesson), indent=2))
+        except (OSError, TypeError):
+            pass
+
     def _log(self, p: Prepared) -> None:
         try:
             QUEST_LOG.mkdir(parents=True, exist_ok=True)
@@ -731,6 +759,7 @@ class Adventure:
         unit, a command with the `expect` words runs without error)."""
         last = await folder_state(self.backend, p)
         wrong = 0
+        warned_in: str | None = None   # the folder the player was last told is the wrong one
         recent: list[tuple[str, str]] = []
         while True:
             kind, data = await self.events.get()
@@ -746,11 +775,21 @@ class Adventure:
                 if data.get("text"):
                     recent.append((data["text"], data.get("output", "")))
                     del recent[:-8]
+                cwd = data.get("cwd")
+                away = outside(cwd, p.folder) and not data.get("moved")
+                if not away:
+                    warned_in = None
                 if expect:
                     # Practice: the command ran (exit 0, or 1, which grep and diff use for
                     # "no match" / "files differ") and uses what the unit teaches.
                     if data.get("code") in (0, 1) and all(w in data.get("cmd", "") for w in expect):
                         return "done"
+                    if away and warned_in != cwd:
+                        warned_in = cwd
+                        self.on_event("init", wrong_folder(cwd, p.folder))
+                    elif not data.get("moved"):
+                        self.on_event("init", f"Not yet: this unit practises {' '.join(expect)}. "
+                                              "Use it in a command that runs without an error.")
                     continue
                 with ACTIVITY.doing("Checking your work"):
                     done = await is_done(self.backend, p)
@@ -772,6 +811,11 @@ class Adventure:
                     else:
                         more = " Type quest to reread it, or hint for help." if wrong == 1 else ""
                         self.on_event("init", f"Not quite: the goal is not met yet.{more}")
+                elif away and warned_in != cwd:
+                    # The check only looks in the task's folder. Playtest 29 Nov: work
+                    # done in the wrong folder got no answer at all.
+                    warned_in = cwd
+                    self.on_event("init", wrong_folder(cwd, p.folder))
                 last = now
 
     def _hint(self, p: Prepared) -> None:
@@ -814,7 +858,11 @@ def commands_in(script: str) -> list[str]:
     found: list[str] = []
     for line in script.splitlines():
         line = line.split(" #", 1)[0]
-        line = re.sub(r"'[^']*'|\"[^\"]*\"", " Q ", line)                  # quoted text is not commands
+        # Quoted text is not commands, except $(...) inside double quotes:
+        # "$(base64 -d secret.b64)" runs base64.
+        line = re.sub(r"'[^']*'|\"[^\"]*\"",
+                      lambda m: " ; ".join(re.findall(r"\$\([^)]*\)", m.group(0))) if m.group(0)[0] == '"' else " ",
+                      line)
         line = re.sub(r"\bfor\s+\w+\s+in\b[^;]*;?", " ; ", line)        # for i in 1 2 3;
         line = re.sub(r"\b(do|then|else)\b", " ; ", line)
         for part in re.split(r"\|\||&&|[|;]|\$\(|`", line):
