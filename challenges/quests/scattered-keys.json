@@ -1,0 +1,16 @@
+{
+  "title": "Scattered Keys",
+  "by": "agent",
+  "reward": 30,
+  "skill": "find files by size with find -size",
+  "story": "I hid your master key among the scraps in the attic. It is the only heavy thing up there. Good luck lifting it.",
+  "goal": "Somewhere under attic/ is one file larger than 1 KB. Copy it into the keyring folder.",
+  "hints": [
+    "Every scrap is tiny; the key is much bigger.",
+    "find can select files by size.",
+    "find attic -type f -size +1k, then cp that file into keyring/."
+  ],
+  "setup": "mkdir -p attic/a attic/b attic/c keyring\nfor i in $(seq 1 25); do echo small > attic/$(shuf -n1 -e a b c)/scrap$i; done\nname=key$RANDOM\nhead -c 4000 /dev/urandom | base64 > attic/$(shuf -n1 -e a b c)/$name\necho \"ANSWER=$name\"",
+  "check": "[ -f \"keyring/$ANSWER\" ]",
+  "solution": "find attic -type f -size +1k -exec cp {} keyring/ \\;"
+}

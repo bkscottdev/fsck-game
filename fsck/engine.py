@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Literal, Protocol
 
 from fsck import config, provision
+from fsck.activity import ACTIVITY
 from fsck.controller import Controller, Recovery
 from fsck.protocol import Report, Vault, WorldUnreachable
 from fsck.shell import Shell
@@ -471,13 +472,15 @@ class Engine:
         return report
 
     async def _play(self, n: int, diff: config.Difficulty) -> None:
-        await self.controller.checkpoint(f"round {n}")
+        with ACTIVITY.doing("Saving a checkpoint of the world"):
+            await self.controller.checkpoint(f"round {n}")
         report = None
         while report is None:
             report = await self._read_vault()
         baseline = baseline_of(report.vault)
         self.baseline = baseline     # the screen compares the vault against it
-        challenge = await self.make_challenge(n, diff, self.state, report)
+        with ACTIVITY.doing(f"The agent is preparing round {n}"):
+            challenge = await self.make_challenge(n, diff, self.state, report)
         self.challenge = challenge
         self.phase = "active"
         self.on_event("challenge", f"Round {n}: {challenge.title}")
@@ -491,7 +494,8 @@ class Engine:
         watch = _Watch()
         try:
             try:
-                self.threat_pids = await challenge.launch(self.shell)
+                with ACTIVITY.doing("The attack is starting"):
+                    self.threat_pids = await challenge.launch(self.shell)
             except WorldUnreachable as exc:
                 if self.controller.heartbeat.down:
                     raise CrashSignal(f"the world stopped answering ({exc})") from exc

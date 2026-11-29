@@ -42,6 +42,7 @@ class LogLine:
 @dataclass
 class Shell:
     backend: WorldBackend
+    user: str | None = None        # adventure mode: run as this ordinary user, with limits
     history: list[LogLine] = field(default_factory=list)
     listeners: list[Callable[[LogLine], None]] = field(default_factory=list)
     keep: int = 200
@@ -61,6 +62,26 @@ class Shell:
             # A simple command takes over the shell (exec), so fsck's own shell
             # does not stand in the room and show up in fuser -v . or lsof +D .
             script = f"cd -- {shlex.quote(cwd)} && exec 2>&1 && exec {command}"
+        if self.user:
+            from fsck.adventure import as_adventurer
+            script = as_adventurer(f"exec {command}" if _can_exec(command) else command, cwd)
+        from fsck.activity import ACTIVITY
+
+        result: ExecResult | None = None
+        marker = ACTIVITY.doing(f"Running: {command[:40]}") if who == "you" else ACTIVITY.doing("Working", background=True)
+        marker.__enter__()
+        try:
+            result = await self._attempts(command, script, timeout, as_root)
+        finally:
+            marker.__exit__(None, None, None)
+        line = LogLine(who, cwd, command, result)
+        self.history.append(line)
+        del self.history[:-self.keep]
+        for listener in self.listeners:
+            listener(line)
+        return line
+
+    async def _attempts(self, command: str, script: str, timeout: float, as_root: bool) -> ExecResult | None:
         result: ExecResult | None = None
         for attempt in range(2):
             # One retry: connections to the world sometimes drop (seen on 28 Nov).
@@ -71,9 +92,4 @@ class Shell:
             except WorldUnreachable:
                 if attempt == 0:
                     await asyncio.sleep(0.3)
-        line = LogLine(who, cwd, command, result)
-        self.history.append(line)
-        del self.history[:-self.keep]
-        for listener in self.listeners:
-            listener(line)
-        return line
+        return result

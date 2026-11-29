@@ -1,0 +1,16 @@
+{
+  "title": "The Sealed Hoard",
+  "by": "init",
+  "reward": 15,
+  "skill": "unpack an archive with tar -xzf",
+  "story": "A dragon left its hoard sealed in a compressed bundle. One gem inside is the one you came for.",
+  "goal": "Open hoard.tgz, find the gem in its vault folder, and write the gem's name into claim.txt.",
+  "hints": [
+    "hoard.tgz is a compressed archive: tar can open it.",
+    "tar -xzf hoard.tgz unpacks it here.",
+    "Then look in hoard/vault and cat the gem file into claim.txt."
+  ],
+  "setup": "gem=$(shuf -n1 -e ruby emerald sapphire topaz garnet opal)\nmkdir -p hoard/vault hoard/junk\necho \"$gem\" > hoard/vault/gem.txt\nfor i in 1 2 3; do echo rusty > hoard/junk/nail$i; done\ntar -czf hoard.tgz hoard && rm -rf hoard\necho \"ANSWER=$gem\"",
+  "check": "[ \"$(tr -d '[:space:]' < claim.txt 2>/dev/null)\" = \"$ANSWER\" ]",
+  "solution": "tar -xzf hoard.tgz\ncat hoard/vault/gem.txt > claim.txt"
+}

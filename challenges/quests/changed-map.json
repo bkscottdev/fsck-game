@@ -1,0 +1,16 @@
+{
+  "title": "The Changed Map",
+  "by": "init",
+  "reward": 20,
+  "skill": "compare two files with diff",
+  "story": "Two copies of the same treasure map. On one of them, someone has marked the spot.",
+  "goal": "Find the one line that is different in map_new.txt, and write that line into x.txt.",
+  "hints": [
+    "The two maps are almost identical.",
+    "diff shows only the lines that differ.",
+    "diff map_old.txt map_new.txt; the line starting with > is the new one."
+  ],
+  "setup": "for i in $(seq 1 40); do echo \"path $i: $((RANDOM % 90)) north $((RANDOM % 90)) east\"; done > map_old.txt\nn=$(shuf -i 5-35 -n1); spot=\"X marks $RANDOM\"\nawk -v n=$n -v s=\"$spot\" 'NR==n{print s; next}{print}' map_old.txt > map_new.txt\necho \"ANSWER=$spot\"",
+  "check": "[ \"$(cat x.txt 2>/dev/null)\" = \"$ANSWER\" ]",
+  "solution": "diff map_old.txt map_new.txt | grep '^>' | cut -c3- > x.txt"
+}

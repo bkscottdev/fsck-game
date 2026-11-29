@@ -1,0 +1,16 @@
+{
+  "title": "The Rune Altar",
+  "by": "init",
+  "reward": 20,
+  "skill": "find the most common item with sort | uniq -c",
+  "story": "The altar opens only for the rune carved most often on the temple wall. Hundreds of runes, one winner.",
+  "goal": "runes.txt has one rune per line. Write the rune that appears most often into altar.txt.",
+  "hints": [
+    "Count how many times each rune appears.",
+    "sort puts equal lines together; uniq -c counts them.",
+    "sort runes.txt | uniq -c | sort -n shows the counts, biggest last."
+  ],
+  "setup": "names=\"ansuz berkano dagaz fehu gebo hagalaz\"\ntop=$(shuf -n1 -e $names)\n{ for i in $(seq 1 150); do shuf -n1 -e $names; done; for i in $(seq 1 40); do echo $top; done; } | shuf > runes.txt\necho \"ANSWER=$top\"",
+  "check": "[ \"$(tr -d '[:space:]' < altar.txt 2>/dev/null)\" = \"$ANSWER\" ]",
+  "solution": "sort runes.txt | uniq -c | sort -n | tail -1 | awk '{print $2}' > altar.txt"
+}

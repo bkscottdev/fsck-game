@@ -76,7 +76,7 @@ def install_world_files(sprite) -> None:
                 if attempt == 3:
                     raise
                 time.sleep(2 * (attempt + 1))
-        root(sprite, f"install -o root -g root -m 755 {shlex.quote(staging)} {target} && rm -f {shlex.quote(staging)}")
+        root(sprite, f"install -o 0 -g 0 -m 755 {shlex.quote(staging)} {target} && rm -f {shlex.quote(staging)}")
 
 
 def prepare_world(sprite) -> None:
@@ -90,6 +90,9 @@ def prepare_world(sprite) -> None:
     )
     user = shlex.quote(AGENT_USER)
     root(sprite, f"id -u {user} >/dev/null 2>&1 || useradd --no-create-home --shell /usr/sbin/nologin {user}")
+    # Adventure mode: the player's commands run as this ordinary user (no sudo).
+    root(sprite, "id -u adventurer >/dev/null 2>&1 || useradd --create-home --shell /bin/bash adventurer; "
+                 "mkdir -p /home/adventurer/quests && chown -R adventurer:adventurer /home/adventurer")
     root(sprite, "mkdir -p /opt/fsck && chmod 755 /opt/fsck")
     install_world_files(sprite)
     save_pristine_vault(sprite)
@@ -104,6 +107,15 @@ def save_pristine_vault(sprite) -> None:
         f"[ -e {PRISTINE_VAULT_DIR}/{f} ] || cp -p {VAULT_DIR}/{f} {PRISTINE_VAULT_DIR}/{f};" for f in VAULT_FILES
     )
     root(sprite, f"mkdir -p {PRISTINE_VAULT_DIR} && chmod 700 {PRISTINE_VAULT_DIR} && {copies} true")
+    # Accounts added after the first copy (adventurer, for adventure mode) must
+    # survive a crash restore, which reinstalls these copies. Refresh them, but
+    # only from healthy files that already hold every game account.
+    refresh = " ".join(
+        f"grep -q '^agent:' {VAULT_DIR}/{f} && grep -q '^adventurer:' {VAULT_DIR}/{f} && "
+        f"! grep -q '^adventurer:' {PRISTINE_VAULT_DIR}/{f} && cp -p {VAULT_DIR}/{f} {PRISTINE_VAULT_DIR}/{f};"
+        for f in ("passwd", "group") if f in VAULT_FILES
+    )
+    root(sprite, f"{refresh} true")
 
 
 def restore_vault_script() -> str:

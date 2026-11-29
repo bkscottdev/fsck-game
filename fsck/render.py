@@ -32,6 +32,8 @@ from textual.widget import Widget
 from textual.widgets import Input, Static
 
 from fsck import config, rules
+from fsck.activity import ACTIVITY
+from fsck.adventure import ADVENTURER, HOME as ADVENTURE_HOME, Adventure
 from fsck.challenge import LaunchedChallenge
 from fsck.controller import Controller
 from fsck.lessons import ALL_SPELLS, PRACTICE_TIME_S, TAUGHT_IN
@@ -85,6 +87,12 @@ PROMPT_STYLE = {"you": "bold green", "agent": "bold red", "engine": "bold grey62
 PROMPT = {"you": "$", "agent": "agent$", "engine": "fsck$"}
 
 PREVIEW_MAX_BYTES = 20_000
+
+ADVENTURE_STYLE = {
+    "adventure": "bold cyan", "quest": "bold magenta", "goal": "bold white", "reward": "bold green",
+    "note": "grey62", "offer": "bold cyan", "lesson": "bold cyan", "unit": "bold cyan",
+    "demo": "bold gold1", "demo_out": "grey70",
+}
 
 EVENT_STYLE = {
     "lesson": "bold cyan", "teach": "bold gold1", "spell": "bold magenta",
@@ -455,7 +463,8 @@ class FsckApp(App):
     def __init__(self, connect: Callable[[], tuple[Controller, object]],
                  make_challenge: MakeChallenge | Callable[[Controller], MakeChallenge] | None = None,
                  state: RunState | None = None, challenges_need_controller: bool = False,
-                 lessons: bool = True, narrator=None, agent_voice=None):
+                 lessons: bool = True, narrator=None, agent_voice=None,
+                 adventure: bool = False, adventure_settings=None):
         """connect() builds the controller and its API client. It is called on
         the app's own event loop, so the client lives and closes on it.
         make_challenge None = explore only, no rounds (used by screen tests)."""
@@ -464,6 +473,9 @@ class FsckApp(App):
         self._make_challenge = make_challenge
         self._challenges_need_controller = challenges_need_controller
         self._lessons = lessons
+        self._adventure_mode = adventure
+        self._adventure_settings = adventure_settings
+        self.adventure = None
         self._narrator = narrator
         self._agent_voice = agent_voice
         self._start_state = state
@@ -526,7 +538,8 @@ class FsckApp(App):
                                         f"({self.controller.heartbeat.last_error[:60]}). Still trying.")
                 continue
             self.blocking.note = "The world answered. Reading the first room…"
-            if not await self.go("/", None):
+            start_room = ADVENTURE_HOME if self._adventure_mode else "/"
+            if not await self.go(start_room, None):
                 self.blocking.problem = "The first room could not be read. Trying again."
                 await asyncio.sleep(config.WORLD_READ_S)
         self.controller.heartbeat.beat(self.controller.clock())   # waking misses do not count
@@ -534,7 +547,13 @@ class FsckApp(App):
         self.blocking = None
         self._redraw()
         self.set_interval(config.WORLD_READ_S, self._poll)
-        self.set_interval(0.5, self._tick)
+        self.set_interval(0.2, self._tick)
+        if self._adventure_mode:
+            self.shell.user = ADVENTURER   # every command runs as the ordinary user
+            self.adventure = Adventure(self.controller.backend, on_event=self._on_adventure_event,
+                                       settings=self._adventure_settings)
+            self.run_worker(self._run_adventure(), exclusive=False, name="adventure")
+            return
         if self._make_challenge is not None:
             make = self._make_challenge(self.controller) if self._challenges_need_controller else self._make_challenge
             async def start_practice(spec):
@@ -646,10 +665,12 @@ class FsckApp(App):
         self._redraw()
 
     def _tick(self) -> None:
-        """Keep the countdown on the status line moving between world reads."""
-        if self.engine is not None and self.engine.deadline is not None and self.blocking is None:
-            self.query_one("#status", Static).update(self._status())
+        """Keep the countdown and the busy spinner on the status line moving."""
+        if self.blocking is not None or self.room is None or len(self.screen_stack) > 1:
+            return   # another screen (a wait screen, the spell book) is on top
+        if self.engine is not None and self.engine.deadline is not None:
             self.query_one("#room", RoomView).refresh()
+        self.query_one("#status", Static).update(self._status())
 
     def on_resize(self, event) -> None:
         self._arrange(event.size.width)
@@ -805,6 +826,9 @@ class FsckApp(App):
             self.terminal.add("The world has not loaded yet. Wait for the room to appear, then try again.", "dark_orange")
             self._redraw()
             return
+        if self.adventure is not None:
+            await self._adventure_command(text)
+            return
         self.travel = []
         known = set(self.engine.state.spells) if self.engine else None
         lesson = self.engine.lesson if self.engine else None
@@ -836,6 +860,70 @@ class FsckApp(App):
                 self.terminal.add(row, "bold yellow")
         self._redraw()
         await self._poll()   # the command may have changed the room
+
+    # -- adventure mode
+
+    async def _run_adventure(self) -> None:
+        try:
+            await self.adventure.run()
+        except Exception as exc:   # noqa: BLE001 - shown to the player
+            self.terminal.add(f"Adventure stopped: {type(exc).__name__}: {exc}. Restart with scripts/play.sh --adventure.",
+                              "bold red")
+            self._redraw()
+
+    def _on_adventure_event(self, kind: str, message: str) -> None:
+        if kind == "init":
+            self.terminal.add(f"Init: {message}", "bold gold1")
+        elif kind == "agent":
+            self.terminal.add(f"agent: {message}", "red")
+        else:
+            self.terminal.add(message, ADVENTURE_STYLE.get(kind, ""))
+        self._redraw()
+
+    async def _adventure_command(self, text: str) -> None:
+        here = self.room.path
+        self.travel = []
+        check = rules.check_adventure(text, cwd=here)
+        if not check.ok:
+            self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
+            self.terminal.add(f"refused: {check.message}", "dark_orange")
+            self._redraw()
+            return
+        if check.local:
+            words = check.command.split()
+            name = check.name
+            if name == "cd":
+                await self.cd(text.split(maxsplit=1)[1].strip() if len(text.split()) > 1 else ADVENTURE_HOME)
+                self.adventure.notice("command", text=text, output="", cmd=text, ok=True, code=0)
+                return
+            self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
+            if name in ("skip", "quest", "hint", "lesson", "start"):
+                self.adventure.notice(name)
+            elif name == "coins":
+                self.terminal.add(f"You have {self.adventure.state.coins} coins "
+                                  f"({len(self.adventure.state.completed)} quests done).", "bold green")
+            elif name in ("man", "help") and len(words) > 1:
+                page = rules.ADVENTURE_PAGES.get(words[1]) or (tuple(rules.manual_page(words[1]) or ()))
+                if not page:
+                    self.terminal.add(f"No page for '{words[1]}'. Try: {words[1]} --help  (real help text), or help.",
+                                      "dark_orange")
+                for i, line in enumerate(page):
+                    self.terminal.add(line, "bold magenta" if i == 0 else "grey85")
+            else:
+                for line in rules.adventure_help():
+                    self.terminal.add(line, "grey70")
+            self._redraw()
+            return
+        line = await self.shell.run(check.command, cwd=here, timeout=30)
+        if check.command.strip() in ("ls", "ls -a", "ls -la", "ls -al") and line.ok:
+            self.travel = travel_list(self._room_dirs("a" in check.command))
+            for row in travel_lines(self.travel):
+                self.terminal.add(row, "bold yellow")
+        output = (line.result.stdout + line.result.stderr) if line.result else "(the world did not answer)"
+        self.adventure.notice("command", text=f"(in {here}) {check.command}", output=output,
+                              cmd=check.command, ok=line.ok, code=line.result.code if line.result else None)
+        self._redraw()
+        await self._poll()
 
     async def _local_command(self, text: str, check, known: set[str] | None) -> None:
         """cd, help, man and skip: handled by the game itself."""
@@ -986,7 +1074,15 @@ class FsckApp(App):
         t.append("  " + breadcrumb(self.room.path if self.room else "/"), style="bold")
         if self.room is not None and self.room.is_vault:
             t.append("   THE VAULT", style="bold gold1")
-        if self.engine is not None and self.engine.lesson is not None:
+        if self.adventure is not None:
+            st = self.adventure.state
+            t.append(f"   ADVENTURE  ◆ {st.coins} coins", style="bold gold1")
+            if self.adventure.unit_at is not None:
+                i, n = self.adventure.unit_at
+                t.append(f"   LESSON unit {i}/{n}", style="bold cyan")
+            elif self.adventure.current is not None:
+                t.append(f"   {self.adventure.current.quest.title}", style="bold magenta")
+        elif self.engine is not None and self.engine.lesson is not None:
             lesson = self.engine.lesson
             t.append(f"   LESSON {lesson.before_round}: {lesson.title}  "
                      f"step {self.engine.lesson_step + 1}/{len(lesson.steps)}  (no clock)", style="bold gold1")
@@ -1002,6 +1098,11 @@ class FsckApp(App):
                 t.append(f"  ⏱ {left:4.0f}s", style="bold dark_orange" if left < 10 else "bold")
             elif self.engine.phase in ("won", "over"):
                 t.append("  RUN WON" if self.engine.phase == "won" else "  RUN OVER", style="bold")
+        busy = ACTIVITY.current()
+        if busy is not None:
+            label, seconds, background = busy
+            t.append(f"   {ACTIVITY.frame()} {label}… {seconds:.0f}s",
+                     style="grey50" if background else "bold cyan")
         hb = self.controller.heartbeat if self.controller else None
         if hb and hb.down:
             t.append("   world: NOT ANSWERING", style="bold red")

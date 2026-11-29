@@ -1,0 +1,16 @@
+{
+  "title": "The Flooded Log",
+  "by": "agent",
+  "reward": 25,
+  "skill": "count matching lines with grep -c",
+  "story": "I flooded your castle's log with noise. Somewhere in there, your guards are raising alarms. Count them, if you can.",
+  "goal": "Count how many lines in castle.log contain the word ALERT, and write the number into report.txt.",
+  "hints": [
+    "Most of the log is noise; only some lines say ALERT.",
+    "grep can count matching lines.",
+    "grep -c ALERT castle.log > report.txt"
+  ],
+  "setup": "n=$(shuf -i 5-25 -n1)\n{ for i in $(seq 1 300); do echo \"noise $RANDOM\"; done; for i in $(seq 1 $n); do echo \"ALERT gate $i breached\"; done; } | shuf > castle.log\necho \"ANSWER=$n\"",
+  "check": "[ \"$(tr -d '[:space:]' < report.txt 2>/dev/null)\" = \"$ANSWER\" ]",
+  "solution": "grep -c ALERT castle.log > report.txt"
+}

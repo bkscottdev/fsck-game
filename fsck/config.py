@@ -144,6 +144,7 @@ class Settings:
     connector_id: str
     model: str
     rebuild_after_s: float
+    review_model: str = "qwen/qwen3-32b"
 
     @property
     def gateway_url(self) -> str:
@@ -171,4 +172,8 @@ def load_settings() -> Settings:
         # (median 1.7 s), gpt-oss-120b 5/10, the spec's llama-3.1-8b 3/10.
         model=env.get("FSCK_MODEL", "meta-llama/llama-3.3-70b-instruct"),
         rebuild_after_s=float(env.get("FSCK_REBUILD_AFTER_S", "45")),
+        # Measured 29 Nov on a muddled quest and 8 clear ones: qwen3-32b caught the
+        # muddle (1 of 8 clear ones wrongly failed, which only costs a rewrite);
+        # llama-3.3-70b, gpt-oss-120b and gpt-oss-20b passed it.
+        review_model=env.get("FSCK_REVIEW_MODEL", "qwen/qwen3-32b"),
     )

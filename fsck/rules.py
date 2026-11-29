@@ -656,3 +656,93 @@ def kill_refusal(pids: list[int], procs, room: str | None = None) -> str | None:
         return (f"Process {pid} ({p.comm}) is fsck itself, reading the world. "
                 f"Only processes started against you can be killed; find them with ps.")
     return None
+
+
+# ---------------------------------------------------------------- adventure mode
+#
+# In adventure mode the player's commands run as the ordinary user
+# "adventurer", so Unix permissions keep the machine safe: almost any bash is
+# allowed. Refused: programs that need a full-screen terminal, becoming
+# another user, fsck's machinery, and fork bombs.
+
+ADVENTURE_LOCAL = {"cd", "help", "man", "skip", "quest", "hint", "coins", "lesson", "start"}
+INTERACTIVE = {
+    "vi": "There is no full-screen editor here. Write files with echo 'text' > file, or printf.",
+    "vim": "There is no full-screen editor here. Write files with echo 'text' > file, or printf.",
+    "nano": "There is no full-screen editor here. Write files with echo 'text' > file, or printf.",
+    "less": "Output already scrolls in the terminal pane (arrow keys). Use cat, head or tail.",
+    "more": "Output already scrolls in the terminal pane (arrow keys). Use cat, head or tail.",
+    "top": "top needs a full screen. Use ps aux to list processes.",
+    "htop": "htop needs a full screen. Use ps aux to list processes.",
+    "watch": "watch needs a full screen. Run the command again instead.",
+    "ssh": "There is no network in this world.",
+    "sudo": "You play as the ordinary user adventurer; becoming root is not part of adventure mode.",
+    "su": "You play as the ordinary user adventurer; becoming root is not part of adventure mode.",
+    "bash": "Each command already runs in bash. To run a script file: bash myscript.sh works; an interactive bash does not.",
+}
+
+
+def check_adventure(text: str, cwd: str = "/") -> Check:
+    """Check one line typed in adventure mode."""
+    text = text.strip()
+    if not text:
+        return refuse("Type a command, or press Esc to go back to moving.")
+    try:
+        words = _words(text)
+    except ValueError:
+        return refuse("A quote is not closed. Close it, or leave quotes out.")
+    if not words:
+        return refuse("Type a command, or press Esc to go back to moving.")
+    if len(words) == 2 and words[1] == "--help" and words[0] in PLAYER_RULES:
+        return Check(True, command=f"man {words[0]}", name="man", local=True)
+    name = words[0]
+    if name in ADVENTURE_LOCAL and "|" not in words and "&&" not in words and ";" not in words:
+        return Check(True, command=text, name=name, local=True)
+    if MACHINERY in text:
+        return refuse(MACHINERY_REFUSAL, name)
+    if re.search(r":\(\)\s*\{", text):
+        return refuse("That is a fork bomb: it would only slow the world down.", name)
+    commands = [words[0]] + [words[i + 1] for i, w in enumerate(words[:-1]) if w in ("|", "&&", "||", ";")]
+    for cmd in commands:
+        if cmd in INTERACTIVE and not (cmd == "bash" and len(words) > 1 and words[1] not in ("-i", "-l")):
+            return refuse(INTERACTIVE[cmd], cmd)
+    return Check(True, command=text, name=name)
+
+
+# Short pages for the commands adventure mode adds (man <command> shows them).
+ADVENTURE_PAGES: dict[str, tuple[str, ...]] = {
+    "find": ("find - look for files by name, type, size or age, in a folder and everything under it.",
+             "find . -name '*.txt'    find . -type d    find . -size +1k    find . -newer notes.txt"),
+    "grep": ("grep - show lines that contain a pattern.",
+             "grep gold map.txt    grep -r CODE ruins    grep -n    -i (any case)    -c (count)    -v (lines without)"),
+    "sort": ("sort - put lines in order.", "sort names.txt    sort -n (by number)    sort -r (reverse)    sort -u (unique)"),
+    "uniq": ("uniq - squash repeated neighbouring lines; sort first.", "sort runes.txt | uniq -c   (count each)"),
+    "wc": ("wc - count lines, words, characters.", "wc -l log.txt    grep ALERT log | wc -l"),
+    "cut": ("cut - pick columns.", "cut -d: -f1 /etc/passwd   (first field, : between fields)    cut -c1-5"),
+    "awk": ("awk - work with columns and simple programs.", "awk '{print $2}' file    awk -F: '{print $1}' /etc/passwd"),
+    "sed": ("sed - edit text as it streams past.", "sed -n '5p' file (line 5)    sed 's/old/new/g' file"),
+    "tr": ("tr - swap or delete characters.", "tr a-z A-Z < file    tr -d ' '"),
+    "tar": ("tar - pack and unpack archives.", "tar -xzf hoard.tgz (unpack)    tar -tzf hoard.tgz (list)    tar -czf out.tgz folder"),
+    "base64": ("base64 - encode or decode text as base64.", "base64 -d scroll.b64    echo hi | base64"),
+    "diff": ("diff - show the lines that differ between two files.", "diff old.txt new.txt   (< from the first, > from the second)"),
+    "echo": ("echo - print text; with > write it to a file, >> adds to the end.", "echo 42 > chest/key    echo more >> notes.txt"),
+    "printf": ("printf - print formatted text.", "printf '%s\\n' one two > list.txt"),
+    "mkdir": ("mkdir - make folders.", "mkdir wall    mkdir -p a/b/c (with parents)"),
+    "touch": ("touch - make an empty file (or update its time).", "touch notes.txt"),
+    "cp": ("cp - copy files.", "cp map.txt backup.txt    cp -r folder copy"),
+    "mv": ("mv - move or rename.", "mv old.txt new.txt"),
+    "rm": ("rm - delete files (there is no undo).", "rm scrap.txt    rm -r folder"),
+    "ln": ("ln - make links. -s makes a shortcut pointing elsewhere.", "ln -s /etc/hosts hosts-link"),
+    "xargs": ("xargs - turn lines of input into arguments for a command.", "find . -name '*.log' | xargs grep ERROR"),
+    "sha256sum": ("sha256sum - a fingerprint of a file's contents.", "sha256sum gem.txt"),
+    "bash": ("bash - run a script file.", "bash golem.sh    or, after chmod +x golem.sh:  ./golem.sh"),
+    "for": ("for - repeat for each item (inside a script or one line).", "for i in 1 2 3; do touch stone$i; done"),
+}
+
+
+def adventure_help() -> list[str]:
+    return ["Adventure mode: real bash, as the ordinary user adventurer. Pipes |, && and > all work.",
+            "Game commands:  lesson (learn the quest's commands first)   start   quest (your goal)",
+            "                hint (2 coins after the first)   skip   coins   man <command>",
+            "Commands worth knowing: " + "  ".join(sorted(set(ADVENTURE_PAGES) | {"ls", "cat", "ps", "chmod"})),
+            "Full-screen programs (vim, less, top) do not work here; output scrolls in this pane."]

@@ -1,0 +1,16 @@
+{
+  "title": "The Ancient Scroll",
+  "by": "init",
+  "reward": 15,
+  "skill": "decode text with base64 -d",
+  "story": "An old scroll holds the words that open the gate, but they are written in base64, the script of machines.",
+  "goal": "Decode scroll.b64 and write the decoded words into spoken.txt.",
+  "hints": [
+    "The scroll is base64-encoded text.",
+    "base64 has a decode option.",
+    "base64 -d scroll.b64 > spoken.txt"
+  ],
+  "setup": "word=\"open-sesame-$RANDOM\"\necho \"$word\" | base64 > scroll.b64\necho \"ANSWER=$word\"",
+  "check": "[ \"$(tr -d '[:space:]' < spoken.txt 2>/dev/null)\" = \"$ANSWER\" ]",
+  "solution": "base64 -d scroll.b64 > spoken.txt"
+}

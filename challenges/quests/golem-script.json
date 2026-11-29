@@ -1,0 +1,16 @@
+{
+  "title": "Command the Golem",
+  "by": "init",
+  "reward": 30,
+  "skill": "write a small script with a for loop, chmod +x and run it",
+  "story": "A stone golem waits for orders. It obeys only scripts that are allowed to run.",
+  "goal": "Write a script golem.sh that creates a folder wall with five files stone1 to stone5 in it. Make it executable and run it.",
+  "hints": [
+    "Write the script's text into golem.sh with echo '...' > golem.sh.",
+    "A for loop: for i in 1 2 3 4 5; do touch wall/stone$i; done",
+    "chmod +x golem.sh makes it executable; ./golem.sh runs it."
+  ],
+  "setup": "echo \"The golem waits for a script named golem.sh.\" > README.txt",
+  "check": "[ -x golem.sh ] && [ \"$(ls wall/stone* 2>/dev/null | wc -l)\" -eq 5 ]",
+  "solution": "echo 'mkdir -p wall; for i in 1 2 3 4 5; do touch wall/stone$i; done' > golem.sh\nchmod +x golem.sh\n./golem.sh"
+}

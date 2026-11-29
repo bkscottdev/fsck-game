@@ -27,6 +27,8 @@ def main() -> None:
     parser.add_argument("--explore", action="store_true", help="walk the world with no rounds")
     parser.add_argument("--no-lessons", action="store_true", help="skip the lessons; every spell is known")
     parser.add_argument("--no-antagonist", action="store_true", help="use only the hand-written challenges")
+    parser.add_argument("--adventure", action="store_true",
+                        help="adventure mode: untimed quests that teach bash; earn coins")
     args = parser.parse_args()
 
     try:
@@ -43,7 +45,11 @@ def main() -> None:
     atexit.register(release)
 
     state = None if args.new else load_progress(config.PROGRESS_FILE)
-    if args.explore:
+    if args.adventure:
+        from fsck.adventure import ADVENTURE_DEPTH
+        config.MAX_DEPTH = ADVENTURE_DEPTH     # quests nest folders deeper than the rounds' rooms
+        FsckApp(lambda: connect(settings), adventure=True, adventure_settings=settings).run()
+    elif args.explore:
         FsckApp(lambda: connect(settings), state=state).run()
     elif os.environ.get("FSCK_DEMO_DAMAGE") == "1":
         FsckApp(lambda: connect(settings), make_challenge=make_stand_in(), state=state).run()

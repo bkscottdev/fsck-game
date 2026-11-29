@@ -1,0 +1,16 @@
+{
+  "title": "The Buried Code",
+  "by": "init",
+  "reward": 15,
+  "skill": "search inside many files with grep -r",
+  "story": "A treasure chest sits in these ruins, locked by a four-digit code. Someone carved the code into one of the stones.",
+  "goal": "Find the line that starts with CODE: somewhere under ruins/, and write just the number into chest/key.",
+  "hints": [
+    "The code is written inside one of many .txt files under ruins/.",
+    "grep can search every file in a folder at once.",
+    "grep -r 'CODE:' ruins shows the line; then echo the number > chest/key."
+  ],
+  "setup": "mkdir -p ruins/hall ruins/crypt ruins/tower chest\nfor i in $(seq 1 30); do echo \"dust and bones $RANDOM\" > ruins/$(shuf -n1 -e hall crypt tower)/stone$i.txt; done\ncode=$(shuf -i 1000-9999 -n1)\necho \"CODE: $code\" >> \"$(ls ruins/*/*.txt | shuf -n1)\"\necho \"ANSWER=$code\"",
+  "check": "[ \"$(tr -d '[:space:]' < chest/key 2>/dev/null)\" = \"$ANSWER\" ]",
+  "solution": "grep -rh 'CODE:' ruins | awk '{print $2}' > chest/key"
+}
