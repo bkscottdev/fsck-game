@@ -96,3 +96,17 @@ async def test_up_and_down_walk_the_command_history_like_bash():
         assert box.value == "id"
         await pilot.press("down")
         assert box.value == ""            # back to an empty line
+
+
+async def test_ctrl_b_and_the_menu_command_go_back_to_the_menu():
+    from fsck.render import BACK_TO_MENU
+    for keys in (("ctrl+b",), ("slash", "ctrl+b"), ("slash", *"menu", "enter")):
+        app, _ = make_app(silent_reads=0)
+        async with app.run_test(size=(80, 24)) as pilot:
+            for _ in range(50):
+                if app.room is not None and app.blocking is None:
+                    break
+                await pilot.pause(0.1)
+            await pilot.press(*keys)
+            await pilot.pause(0.2)
+        assert app.return_value == BACK_TO_MENU, keys

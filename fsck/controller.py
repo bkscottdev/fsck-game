@@ -290,7 +290,7 @@ def connect(settings: config.Settings | None = None) -> tuple[Controller, AsyncS
         except Exception as exc:
             raise WorldUnreachable(
                 f"Rebuilding the world failed ({exc}). On your machine, run "
-                f"scripts/up.sh --rebuild-world, then start the game again."
+                f"./setup.sh --rebuild-world, then start the game again."
             ) from exc
 
     controller = Controller(

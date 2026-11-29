@@ -662,7 +662,14 @@ class Adventure:
                                f"Type lesson to learn every one of them first, or start to begin the quest now.")
         while True:
             kind, data = await self.events.get()
-            if kind in ("lesson", "start", "skip"):
+            if kind == "start":
+                # Say so: a silent start looked like nothing happened (playtest 29 Nov).
+                p = self.current
+                inside = bool(data.get("cwd")) and not outside(data["cwd"], p.folder)
+                where = "" if inside else f" Go to its folder: cd {p.folder}"
+                self.on_event("init", f"The quest has begun.{where} Type quest to see the goal again.")
+                return "start"
+            if kind in ("lesson", "skip"):
                 return "skipped" if kind == "skip" else kind
             if kind == "command":
                 # Getting straight to work counts as choosing to start: keep the

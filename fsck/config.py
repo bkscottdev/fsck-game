@@ -161,7 +161,7 @@ def load_settings() -> Settings:
     if not token:
         raise ConfigError(
             f"SPRITE_TOKEN is not set. On the game Sprite it comes from {ENV_FILE}; "
-            "run scripts/up.sh on your machine to write it."
+            "run ./setup.sh on your machine to write it."
         )
     return Settings(
         sprite_token=token,

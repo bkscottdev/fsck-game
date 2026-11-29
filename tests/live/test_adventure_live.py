@@ -62,6 +62,8 @@ async def test_play_a_quest_by_typing_its_solution(tmp_path, monkeypatch):
         assert app.adventure.state.coins == 0                                  # a fresh save file
         assert app.room.path == adventure.HOME
         p = app.adventure.current
+        await type_command(pilot, app, "start")                                  # says so, and where to go
+        await until(pilot, lambda: any("The quest has begun. Go to its folder" in l for l in term_text(app)), 15)
         await type_command(pilot, app, f"cd {p.folder}")
         await until(pilot, lambda: app.room.path == p.folder)
         await type_command(pilot, app, "whoami")
@@ -80,6 +82,9 @@ async def test_play_a_quest_by_typing_its_solution(tmp_path, monkeypatch):
             raise AssertionError(f"quest {p.quest.title!r} not completed; terminal ended: "
                                  + " || ".join(term_text(app)[-12:]))
         assert any(l.startswith(f"+{p.quest.reward} coins") for l in term_text(app))
+        await pilot.press("slash", *"menu", "enter")                           # back to the start menu
+        await pilot.pause(0.5)
+    assert app.return_value == "menu"
 
 
 async def test_the_model_designs_a_lesson_that_passes_its_test_run():

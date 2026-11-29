@@ -53,6 +53,8 @@ WIDE_COLS = 100   # at this width or more, the output pane moves to the right, f
 
 MOVES = {"w": (0, -1), "s": (0, 1), "a": (-1, 0), "d": (1, 0)}
 QUIT_KEY = "ctrl+q"   # away from WASD, so it is never pressed by accident
+MENU_KEY = "ctrl+b"   # back to the start menu (not Esc: Esc closes the command bar)
+BACK_TO_MENU = "menu"  # what the app returns when the player asks for the menu
 SCROLL_LINE = {"up": -1, "k": -1, "down": 1, "j": 1}
 SCROLL_PAGE = {"left": -1, "h": -1, "right": 1, "l": 1, "pageup": -1, "pagedown": 1}
 
@@ -705,7 +707,9 @@ class FsckApp(App):
         self.controller, self._client = self._connect()
         self.shell = Shell(self.controller.backend)
         self.shell.listeners.append(self._on_log)
-        self.terminal.add("fsck: defend this machine. Type / then help for the commands you can use.", "grey62")
+        self.terminal.add("fsck: defend this machine. Type / then help for the commands you can use."
+                          if not self._adventure_mode else
+                          "fsck adventure: press / to type a command; help lists the game's own commands.", "grey62")
         self._show_mode()
         self.blocking = loading_screen()
         await self.push_screen(self.blocking)
@@ -951,6 +955,8 @@ class FsckApp(App):
             event.stop()
             if key == QUIT_KEY:
                 self.exit()
+            elif key == MENU_KEY:
+                self.exit(BACK_TO_MENU)
             elif key == "enter" and self.blocking.ready:
                 self.pop_screen()
                 self.blocking = None
@@ -967,12 +973,16 @@ class FsckApp(App):
                 event.stop()
             elif key == QUIT_KEY:
                 self.exit()
+            elif key == MENU_KEY:
+                self.exit(BACK_TO_MENU)
             return
         event.stop()
         if key == "slash":
             self._set_command_mode(True)
         elif key == QUIT_KEY:
             self.exit()
+        elif key == MENU_KEY:
+            self.exit(BACK_TO_MENU)
         elif key in MOVES:
             self.travel = []
             await self.move(*MOVES[key])
@@ -1083,6 +1093,9 @@ class FsckApp(App):
         if check.local:
             words = check.command.split()
             name = check.name
+            if name == "menu":
+                self.exit(BACK_TO_MENU)
+                return
             if name == "cd":
                 arg = text.split(maxsplit=1)[1].strip() if len(text.split()) > 1 else "~"
                 if arg == "~" or arg.startswith("~/"):   # ~ is the adventurer's home, as in bash
@@ -1093,7 +1106,7 @@ class FsckApp(App):
                 return
             self.terminal.echo(text, self.room.path if self.room else "")
             if name in ("skip", "quest", "hint", "lesson", "start"):
-                self.adventure.notice(name)
+                self.adventure.notice(name, cwd=self.room.path)
             elif name == "coins":
                 self.terminal.add(f"You have {self.adventure.state.coins} coins "
                                   f"({len(self.adventure.state.completed)} quests done).", "bold green")
@@ -1126,6 +1139,9 @@ class FsckApp(App):
         words = check.command.split()
         if check.name == "cd":
             await self.cd(text.split(maxsplit=1)[1].strip() if len(text.split()) > 1 else "")
+            return
+        if check.name == "menu":
+            self.exit(BACK_TO_MENU)
             return
         self.terminal.echo(text, self.room.path if self.room else "")
         if check.name == "skip":
@@ -1252,7 +1268,7 @@ class FsckApp(App):
     def _show_mode(self) -> None:
         text = Text(no_wrap=True)
         text.append(" MOVE ", style="bold black on cyan")
-        text.append(" wasd move  ↑↓jk ←→hl scroll  / command  ctrl+q quit", style="grey70")
+        text.append(" wasd move  ↑↓jk ←→hl scroll  / command  ctrl+b menu  ctrl+q quit", style="grey70")
         self.query_one("#mode", Static).update(text)
 
     def _redraw(self) -> None:

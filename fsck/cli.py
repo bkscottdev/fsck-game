@@ -14,15 +14,7 @@ import argparse
 
 def main() -> None:
     from fsck import config
-    from fsck.controller import connect
     from fsck.engine import load_progress
-    from fsck.narrator import Narrator
-    from fsck.render import FsckApp
-    import os
-
-    from fsck.antagonist import make_antagonist, parting_words
-    from fsck.challenge import make_from_cache
-    from fsck.stand_in import make_stand_in
 
     parser = argparse.ArgumentParser(prog="fsck-game", description="Defend a real Linux machine.")
     parser.add_argument("--new", action="store_true", help="start a new run instead of resuming")
@@ -48,40 +40,78 @@ def main() -> None:
     import atexit
     atexit.register(release)
 
-    state = None if args.new else load_progress(config.PROGRESS_FILE)
-    if not (args.adventure or args.challenge or args.new or args.explore):
-        from fsck.adventure import AdventureState
-        from fsck.menu import ask
+    from fsck.render import BACK_TO_MENU
 
-        saved = AdventureState.load()
-        choice = ask(state.round if state else None, saved.coins, len(saved.completed))
-        if choice is None:
+    default_depth = config.MAX_DEPTH
+    # The first game may come from an option; after that, leaving a game with
+    # `menu` (or Ctrl+B) shows the start menu again.
+    menu = not (args.adventure or args.challenge or args.new or args.explore)
+    new_run = args.new
+    while True:
+        state = None if new_run else load_progress(config.PROGRESS_FILE)
+        mode = "adventure" if args.adventure else "explore" if args.explore else "challenge"
+        if menu:
+            from fsck.adventure import AdventureState
+            from fsck.menu import ask
+
+            saved = AdventureState.load()
+            choice = ask(state.round if state else None, saved.coins, len(saved.completed))
+            if choice is None:
+                return
+            mode = "adventure" if choice == "adventure" else "challenge"
+            if choice == "new":
+                state = None
+        between(f"Starting {'the adventure' if mode == 'adventure' else 'the ' + mode}…")
+        if play(mode, settings, state, args) != BACK_TO_MENU:
             return
-        args.adventure = choice == "adventure"
-        if choice == "new":
-            state = None
-    if args.adventure:
+        between("Returning to the menu…")
+        menu, new_run = True, False
+        config.MAX_DEPTH = default_depth
+
+
+def between(message: str) -> None:
+    """Between two screens the terminal shows through for a second or two
+    (one closes, the next starts). Clear it and say what is happening, so it
+    does not look as if the game ended (playtest 29 Nov)."""
+    import sys
+
+    if sys.stdout.isatty():
+        sys.stdout.write("\033[2J\033[H\n  \033[1;36mfsck\033[0m  " + message + "\n")
+        sys.stdout.flush()
+
+
+def play(mode: str, settings, state, args) -> str | None:
+    """Run one game. Returns what the game returned: BACK_TO_MENU, or None (quit)."""
+    import os
+
+    from fsck import config
+    from fsck.antagonist import make_antagonist, parting_words
+    from fsck.challenge import make_from_cache
+    from fsck.controller import connect
+    from fsck.narrator import Narrator
+    from fsck.render import FsckApp
+    from fsck.stand_in import make_stand_in
+
+    if mode == "adventure":
         from fsck.adventure import ADVENTURE_DEPTH
         config.MAX_DEPTH = ADVENTURE_DEPTH     # quests nest folders deeper than the rounds' rooms
-        FsckApp(lambda: connect(settings), adventure=True, adventure_settings=settings).run()
-    elif args.explore:
-        FsckApp(lambda: connect(settings), state=state).run()
-    elif os.environ.get("FSCK_DEMO_DAMAGE") == "1":
-        FsckApp(lambda: connect(settings), make_challenge=make_stand_in(), state=state).run()
-    else:
-        # Real challenges from challenges/cache (Layer 8 adds the antagonist).
-        def challenges(controller):
-            if args.no_antagonist:
-                return make_from_cache(lambda: controller.backend)
-            return make_antagonist(lambda: controller.backend, settings,
-                                   on_note=lambda text: app.note(f"({text}; this round uses a prepared challenge)"))
+        return FsckApp(lambda: connect(settings), adventure=True, adventure_settings=settings).run()
+    if mode == "explore":
+        return FsckApp(lambda: connect(settings), state=state).run()
+    if os.environ.get("FSCK_DEMO_DAMAGE") == "1":
+        return FsckApp(lambda: connect(settings), make_challenge=make_stand_in(), state=state).run()
 
-        app = FsckApp(lambda: connect(settings), make_challenge=challenges, state=state,
-                      challenges_need_controller=True, lessons=not args.no_lessons,
-                      narrator=Narrator(settings),
-                      agent_voice=lambda event, **ctx: parting_words(settings, **ctx))
-        app.run()
+    def challenges(controller):
+        if args.no_antagonist:
+            return make_from_cache(lambda: controller.backend)
+        return make_antagonist(lambda: controller.backend, settings,
+                               on_note=lambda text: app.note(f"({text}; this round uses a prepared challenge)"))
 
+    app = FsckApp(lambda: connect(settings), make_challenge=challenges, state=state,
+                  challenges_need_controller=True, lessons=not args.no_lessons,
+                  narrator=Narrator(settings),
+                  agent_voice=lambda event, **ctx: parting_words(settings, **ctx))
+    return app.run()
 
 if __name__ == "__main__":
     main()

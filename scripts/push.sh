@@ -5,7 +5,7 @@
 #   scripts/push.sh             push and prepare the world
 #   scripts/push.sh --no-world  push only (faster, when world/ is unchanged)
 #
-# Run scripts/up.sh once first; it creates the Sprites and ~/.fsck/env.
+# Run ./setup.sh once first; it creates the Sprites and ~/.fsck/env.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

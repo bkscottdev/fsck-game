@@ -33,5 +33,5 @@ def test_env_file_is_read_and_real_env_wins(tmp_path, monkeypatch):
 def test_missing_token_says_how_to_fix(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "ENV_FILE", tmp_path / "absent")
     monkeypatch.delenv("SPRITE_TOKEN", raising=False)
-    with pytest.raises(config.ConfigError, match="run scripts/up.sh"):
+    with pytest.raises(config.ConfigError, match="run ./setup.sh"):
         config.load_settings()

@@ -256,6 +256,8 @@ PLAYER_RULES: dict[str, Rule] = {r.name: r for r in (
     Rule("pwd", "the room you are in", ("pwd",), _no_args("pwd"), page=('Prints the room you are in.',)),
     Rule("id", "which user commands run as", ("id",), _no_args("id"), page=('Shows which user your commands run as (root).',)),
     Rule("help", "this list", ("help", "help <command>"), local=True, page=('help lists every command. man <command> opens its page here.',)),
+    Rule("menu", "back to the start menu (Ctrl+B does the same)", ("menu",), local=True,
+         page=("Leaves for the start menu. A round in progress starts again when you resume.",)),
     Rule("skip", "skip the current lesson (you keep its spells)", ("skip",), local=True,
          page=("During a lesson, skip ends it at once. You still learn its spells.",)),
     Rule("man", "a command's page in your spell book", ("man <command>", "<command> --help"), local=True,
@@ -351,7 +353,7 @@ def _touches_machinery(words: list[str], cwd: str) -> bool:
 # The player learns commands one lesson at a time (fsck.lessons). A "spell" is
 # a command, or a form of one that a later lesson teaches. These are always
 # known: moving, and asking for help.
-ALWAYS_KNOWN = frozenset({"cd", "help", "skip"})
+ALWAYS_KNOWN = frozenset({"cd", "help", "skip", "menu"})
 
 
 def spells_needed(words: list[str]) -> list[str]:
@@ -665,7 +667,7 @@ def kill_refusal(pids: list[int], procs, room: str | None = None) -> str | None:
 # allowed. Refused: programs that need a full-screen terminal, becoming
 # another user, fsck's machinery, and fork bombs.
 
-ADVENTURE_LOCAL = {"cd", "help", "man", "skip", "quest", "hint", "coins", "lesson", "start"}
+ADVENTURE_LOCAL = {"cd", "help", "man", "skip", "quest", "hint", "coins", "lesson", "start", "menu"}
 INTERACTIVE = {
     "vi": "There is no full-screen editor here. Write files with echo 'text' > file, or printf.",
     "vim": "There is no full-screen editor here. Write files with echo 'text' > file, or printf.",
@@ -743,6 +745,6 @@ ADVENTURE_PAGES: dict[str, tuple[str, ...]] = {
 def adventure_help() -> list[str]:
     return ["Adventure mode: real bash, as the ordinary user adventurer. Pipes |, && and > all work.",
             "Game commands:  lesson (learn the quest's commands first)   start   quest (your goal)",
-            "                hint (2 coins after the first)   skip   coins   man <command>",
+            "                hint (2 coins after the first)   skip   coins   man <command>   menu (Ctrl+B)",
             "Commands worth knowing: " + "  ".join(sorted(set(ADVENTURE_PAGES) | {"ls", "cat", "ps", "chmod"})),
             "Full-screen programs (vim, less, top) do not work here; output scrolls in this pane."]

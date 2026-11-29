@@ -274,7 +274,7 @@ def main() -> None:
                     w.restore(cp_id)
                 except Exception as exc:
                     print(f"WARNING: final restore to {cp_id} failed: {exc}. "
-                          f"Rebuild with scripts/up.sh --rebuild-world", flush=True)
+                          f"Rebuild with ./setup.sh --rebuild-world", flush=True)
     probe_gateway()
 
     RESULTS_FILE.write_text(json.dumps(results, indent=2))

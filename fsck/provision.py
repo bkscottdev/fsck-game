@@ -1,6 +1,6 @@
 """Create, prepare and rebuild the world Sprite.
 
-Used by scripts/up.py during setup, and by the controller on the game Sprite
+Used by scripts/setup.py during setup, and by the controller on the game Sprite
 when the world stops answering and a restore does not bring it back.
 Rebuilding loses nothing that matters: the world holds no player progress.
 Progress lives on the game Sprite.
@@ -24,6 +24,20 @@ WORLD_PACKAGES = ("lsof", "psmisc")
 AGENT_USER = "agent"
 
 BASE_CHECKPOINT_COMMENT = "fsck base"
+
+API = "https://api.sprites.dev/v1"
+
+# Network lockdown (tested 29 Nov: rules apply within seconds; commands from
+# the game still reach the world, since they go through the Sprites API, not
+# the world's own network).
+#   world: nothing. Threat scripts and the player's commands cannot reach out.
+#   game:  the Sprites API (the world, and OpenRouter through the connector
+#          gateway) and the Python package index (uv sync when code is pushed).
+DENY_ALL = {"rules": [{"action": "deny", "domain": "*"}]}
+OPEN = {"rules": []}
+GAME_ALLOWED = ("api.sprites.dev", "pypi.org", "files.pythonhosted.org")
+GAME_RULES = {"rules": [{"action": "allow", "domain": d} for d in GAME_ALLOWED]
+                       + [{"action": "deny", "domain": "*"}]}
 
 
 class ProvisionError(RuntimeError):
@@ -61,6 +75,24 @@ WORLD_FILES = (   # (file in this checkout, where it goes on the world)
 )
 
 
+def set_network(token: str, name: str, policy: dict) -> None:
+    """Set a Sprite's network policy. The fsck-* token may do this."""
+    import httpx
+
+    r = httpx.post(f"{API}/sprites/{name}/policy/network", json=policy,
+                   headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    if r.status_code >= 300:
+        raise ProvisionError(f"setting the network policy of {name} failed: HTTP {r.status_code}: {r.text[:200]}")
+
+
+def lock_world(sprite) -> None:
+    set_network(sprite.client.token, sprite.name, DENY_ALL)
+
+
+def lock_game(token: str, name: str) -> None:
+    set_network(token, name, GAME_RULES)
+
+
 def install_world_files(sprite) -> None:
     """Copy the world's scripts from this checkout to /opt/fsck on the world."""
     from fsck.config import REPO_ROOT
@@ -80,14 +112,15 @@ def install_world_files(sprite) -> None:
 
 
 def prepare_world(sprite) -> None:
-    """Install missing tools, the agent user and the reporter. Safe to run twice."""
+    """Install missing tools, the agent user and the reporter, then lock the
+    world's network. Safe to run twice."""
     packages = " ".join(WORLD_PACKAGES)
-    root(
-        sprite,
-        f"missing=; for p in {packages}; do dpkg -s $p >/dev/null 2>&1 || missing=\"$missing $p\"; done; "
-        f"if [ -n \"$missing\" ]; then apt-get update -qq && "
-        f"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing >/dev/null; fi",
-    )
+    missing = root(sprite, f"for p in {packages}; do dpkg -s $p >/dev/null 2>&1 || echo $p; done").split()
+    if missing:
+        # The locked world cannot download: open it just for the install.
+        set_network(sprite.client.token, sprite.name, OPEN)
+        root(sprite, f"apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "
+                     f"{' '.join(missing)} >/dev/null")
     user = shlex.quote(AGENT_USER)
     root(sprite, f"id -u {user} >/dev/null 2>&1 || useradd --no-create-home --shell /usr/sbin/nologin {user}")
     # Adventure mode: the player's commands run as this ordinary user (no sudo).
@@ -96,6 +129,7 @@ def prepare_world(sprite) -> None:
     root(sprite, "mkdir -p /opt/fsck && chmod 755 /opt/fsck")
     install_world_files(sprite)
     save_pristine_vault(sprite)
+    lock_world(sprite)
 
 
 def save_pristine_vault(sprite) -> None:
@@ -182,11 +216,52 @@ def rebuild_world(client: SpritesClient, name: str):
     return create_world(client, name)
 
 
+def check(settings, sprites) -> bool:
+    """Each part of the setup, tested for real. Prints one line per check."""
+    import asyncio
+
+    import httpx
+
+    results = []
+
+    def report(name: str, ok: bool, detail: str = "") -> None:
+        results.append(ok)
+        print(f"  {'ok  ' if ok else 'FAIL'}  {name}{('  (' + detail + ')') if detail else ''}", flush=True)
+
+    world = sprites.get_sprite(settings.world_sprite)
+    try:
+        report("the game reaches the world", root(world, "id -u") == "0")
+        users = root(world, "id -u agent >/dev/null && id -u adventurer >/dev/null && echo yes || echo no")
+        report("the world has the agent and adventurer users", users == "yes")
+        out = root(world, "curl -s -o /dev/null --max-time 5 https://example.com && echo open || echo blocked")
+        report("the world cannot reach the internet", out == "blocked")
+    except Exception as exc:   # noqa: BLE001
+        report("the game reaches the world", False, str(exc)[:120])
+    try:
+        httpx.get("https://example.com", timeout=5)
+        report("the game can reach only the Sprites API and the package index", False, "example.com answered")
+    except httpx.HTTPError:
+        report("the game can reach only the Sprites API and the package index", True)
+
+    async def ask_model() -> str:
+        from fsck.llm import chat
+        reply = await chat([{"role": "user", "content": "Say OK."}], settings=settings, json_mode=False,
+                           max_tokens=5, timeout=30)
+        return reply.provider
+    try:
+        report("the AI model answers through the connector", True, asyncio.run(ask_model()))
+    except Exception as exc:   # noqa: BLE001
+        report("the AI model answers through the connector", False, str(exc)[:160])
+    return all(results)
+
+
 def main() -> None:
     """Command line, run on the game Sprite by scripts/push.sh:
 
     python -m fsck.provision prepare   install tools/user/reporter, take base checkpoint
     python -m fsck.provision rebuild   destroy the world and create it from scratch
+    python -m fsck.provision lock      lock the game Sprite's network (the world locks itself)
+    python -m fsck.provision check     prove the setup works and the network is locked
     """
     import sys
 
@@ -199,6 +274,11 @@ def main() -> None:
         world = sprites.get_sprite(settings.world_sprite)
         prepare_world(world)
         print(f"{world.name}: prepared, base checkpoint {base_checkpoint(world)}")
+    elif action == "lock":
+        lock_game(settings.sprite_token, settings.game_sprite)
+        print(f"{settings.game_sprite}: network limited to {', '.join(GAME_ALLOWED)}")
+    elif action == "check":
+        raise SystemExit(0 if check(settings, sprites) else 1)
     elif action == "rebuild":
         start = time.monotonic()
         world = rebuild_world(sprites, settings.world_sprite)
