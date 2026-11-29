@@ -215,6 +215,8 @@ def validate(spec: Spec, diff: config.Difficulty, present: set[str]) -> list[str
                 problems.append(f"{where}: guard_name '{t.guard_name}' must be a new valid name")
             if (p := _room_problem(t.guard_room)):
                 problems.append(f"{where}: guard {p}")
+            elif t.guard_room != config.VAULT_DIR:
+                need("lair", f"{where}'s guard standing outside the vault")
         if t.guard == "warden":
             if t.signal not in WARDEN_SIGNALS:
                 problems.append(f"{where}: warden signal must be one of {', '.join(WARDEN_SIGNALS)}")
@@ -226,6 +228,8 @@ def validate(spec: Spec, diff: config.Difficulty, present: set[str]) -> list[str
             problems.append(f"decoy {i}: name '{d.name}' must be 2-15 lowercase letters/digits/dashes and not a real command")
         if (p := _room_problem(d.room)):
             problems.append(f"decoy {i}: {p}")
+        elif d.room != config.VAULT_DIR:
+            need("lair", f"decoy {i} standing outside the vault")
         if d.name in names_in_use:
             need("lookalike", f"decoy {i} sharing a threat's name")
 
@@ -245,10 +249,47 @@ def validate(spec: Spec, diff: config.Difficulty, present: set[str]) -> list[str
             for path in re.findall(r"(/[^\s'\"]+)", line):
                 if path.startswith(config.VAULT_DIR + "/") and posixpath.basename(path) in config.VAULT_FILES:
                     problems.append(f"{where}: '{line}' touches a vault file directly; only payloads may")
+    if "lair" not in techniques:
+        for line in spec.after_launch:
+            words = line.split()
+            if words and words[-1].startswith("/") and posixpath.dirname(words[-1]) != config.VAULT_DIR:
+                problems.append(f"after_launch: '{line}' leaves a clue outside {config.VAULT_DIR}; "
+                                f"other rooms are not taught until a later round")
+    problems += _clue_problems(spec, techniques)
     if spec.after_launch and not any(_hidden_target(l) for l in spec.after_launch):
         problems.append("after_launch must leave at least one hidden clue file (a name starting with .)")
 
     problems += _check_solution(spec)
+    return problems
+
+
+def _clue_problems(spec: Spec, techniques: set[str]) -> list[str]:
+    """Clues must be enough to find every threat (playtest 28 Nov: a clue that
+    only said 'look' made a round unwinnable)."""
+    problems = []
+    if not any(posixpath.dirname(l.split()[-1]) == config.VAULT_DIR for l in spec.after_launch if l.split()):
+        problems.append(f"no clue in {config.VAULT_DIR}: the player is taught to start looking in the vault")
+    # Every threat must be traceable from the vault, exactly: a clue in /etc
+    # names its PID (from the lookalike round, its room is enough), or a clue in
+    # /etc gives the exact folder of the clue that does. "Look in tmp for a
+    # hidden note" left a player stuck one room away (playtest 28 Nov).
+    room_is_enough = "lookalike" in techniques
+
+    def where(line: str) -> str:
+        return posixpath.dirname(line.split()[-1]) if line.split() else ""
+
+    in_vault = [l for l in spec.after_launch if where(l) == config.VAULT_DIR]
+    for n, t in enumerate(spec.threats, 1):
+        def names_it(line: str, n=n, t=t) -> bool:
+            return f"$THREAT_{n}" in line or (room_is_enough and t.room in line)
+
+        direct = any(names_it(l) for l in in_vault)
+        pointed = any(names_it(l) and any(re.search(rf"{re.escape(where(l))}(?![\w/.-])", v) for v in in_vault)
+                      for l in spec.after_launch if where(l) not in ("", config.VAULT_DIR))
+        if not (direct or pointed):
+            how = f"$THREAT_{n} (its PID)" + (f" or its room {t.room}" if room_is_enough else "")
+            problems.append(f"threat {n}: no clue names {how} in {config.VAULT_DIR}, or in a folder that a clue "
+                            f"in {config.VAULT_DIR} names exactly; the player could not find it")
     return problems
 
 
@@ -321,7 +362,9 @@ def build_job(spec: Spec, time_limit_s: float, job_id: str | None = None, seed: 
     q = shlex.quote
     lines = ["#!/bin/bash", f"# fsck challenge job {job_id}", "set -u", "umask 022", "cd /",
              f"D=$((EPOCHSECONDS + {int(round(time_limit_s))}))",
-             f"mkdir -p {RUN_DIR} {BIN_DIR} {LAIR_ROOT} && chmod 700 {RUN_DIR}"]
+             f"mkdir -p {RUN_DIR} {BIN_DIR} {LAIR_ROOT} && chmod 700 {RUN_DIR}",
+             # The agent's group number, from /etc/passwd (still readable when /etc/group is lost).
+             "AGENT_GID=$(getent passwd agent | cut -d: -f4)"]
     names = sorted({t.name for t in spec.threats} | {d.name for d in spec.decoys}
                    | {t.guard_name for t in spec.threats if t.guard != "none"})
     for name in names:
@@ -341,7 +384,8 @@ def build_job(spec: Spec, time_limit_s: float, job_id: str | None = None, seed: 
     threat_tokens, all_tokens = set(), set()
     target_of: dict[str, str] = {}
     for i, t in enumerate(spec.threats, 1):
-        lines.append(f"chown root:agent {config.VAULT_DIR}/{t.target} && chmod 664 {config.VAULT_DIR}/{t.target}")
+        # By number: if /etc/group has been destroyed, the name "agent" no longer resolves.
+        lines.append(f"chown 0:$AGENT_GID {config.VAULT_DIR}/{t.target} && chmod 664 {config.VAULT_DIR}/{t.target}")
         child = token()
         threat_tokens.add(child)
         target_of[child] = t.target

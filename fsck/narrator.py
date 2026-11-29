@@ -34,9 +34,11 @@ class Observations:
 
     def facts(self) -> list[str]:
         """Plain sentences for the model; nothing here gives the answer away."""
+        # Where the threats stand is NOT told to Init: saying it gave the
+        # answer away (playtest 28 Nov). Init points at where to start.
         out = []
         if self.new_procs:
-            out.append(f"{self.new_procs} new process(es) appeared, standing in: {', '.join(self.rooms)}.")
+            out.append(f"{self.new_procs} new process(es) started somewhere in the machine.")
         # opened_files is kept for the record but not told to Init: it is
         # always true of a threat's target, and the model turned it into
         # "a changed file" (playtest, 28 Nov).
@@ -71,17 +73,23 @@ def observe(before: Report, after: Report) -> Observations:
 
 
 def template_hint(obs: Observations, level: int, seconds_left: float | None = None) -> str:
-    """A plain hint from the observations alone, used whenever a written one fails."""
-    where = obs.rooms[0] if obs.rooms else config.VAULT_DIR
+    """A plain hint from the observations alone, used whenever a written one fails.
+    Never says where a threat stands: it points at where to start and the trick."""
     if level >= 3:
-        parts = [f"Something new stands in {where}."]
+        parts = ["Something new is running."]
         if obs.hidden_new:
-            parts.append("A hidden note appeared in the vault; ls -a shows hidden files.")
+            parts.append("A hidden note appeared in the vault; ls -a in /etc shows hidden files.")
+        else:
+            parts.append("Start in the vault, /etc.")
         if obs.watched:
             parts.append("One of them is being watched over; ps -ef shows who started whom.")
         return " ".join(parts)
     if level == 2:
-        return f"Look in {where}."
+        if obs.watched:
+            return "One of them has a protector. Not everything should be stopped first."
+        if obs.hidden_new:
+            return "Someone left a note in the vault."
+        return "Not everything that runs is what it seems."
     urgency = f" {seconds_left:.0f} seconds left." if seconds_left is not None else ""
     return f"Something is wrong in the machine.{urgency}"
 
@@ -139,8 +147,9 @@ EVENTS: dict[str, tuple[str, str]] = {
 }
 
 HINT_RULE = {
-    3: "Name the kind of trick you can see and the room to look in.",
-    2: "Name only the room to look in; say nothing about the trick.",
+    3: "Say where the player should START looking (the vault, /etc, or a note) and the kind of trick you can see. "
+       "Never say where a process stands.",
+    2: "Name only the kind of trick you can see. Never name a room or where a process stands.",
     1: "Do not name any room, file or trick: say only that something is wrong and that time is short.",
 }
 
@@ -152,11 +161,11 @@ NEVER = ("Never write a process ID or any number of two or more digits, a hidden
 
 # One example line per event: the model writes its own line with the same meaning.
 EXAMPLES = {
-    "opening": {3: "Something new stands in /etc, and it left a hidden note behind; ls -a will show it.",
-                2: "Whatever arrived is standing in /srv; start there.",
+    "opening": {3: "Something new is running, and it left a hidden note in the vault; ls -a in /etc will show it.",
+                2: "One of them has a protector watching over it.",
                 1: "Something has started moving inside me, and it will not wait long."},
-    "midway": {3: "Half the time is gone; the one in /etc has a keeper, so find who started it.",
-               2: "Half the time is gone. Look in /srv.",
+    "midway": {3: "Half the time is gone; read the note in the vault again and follow it exactly.",
+               2: "Half the time is gone. Remember: not everything that runs is what it seems.",
                1: "Half the time is gone, and it is still out there."},
     "decoy": "That one was only a decoy; the real threat is still running somewhere.",
     "stopped": "Good, that threat is gone, but another one is still out there.",
@@ -195,6 +204,18 @@ def event_prompt(event: str, ctx: dict, obs: Observations, level: int, memory: l
         user = (f"What just happened: {task}\nWhat you said earlier (do not repeat it):\n{said}\n"
                 f"An example with the same meaning (write your own words): {_example(event, level)}")
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def names_a_threat_room(text: str, obs: Observations) -> bool:
+    """A hint may not say where a threat stands (the vault, /etc, is fine: it is where the player starts)."""
+    lowered = text.lower()
+    for room in obs.rooms:
+        if room == config.VAULT_DIR:
+            continue
+        last = room.rstrip("/").rsplit("/", 1)[-1].lower()
+        if room.lower() in lowered or re.search(rf"(?<![\w/]){re.escape(last)}(?![\w])", lowered):
+            return True
+    return False
 
 
 def names_a_place(text: str, obs: Observations) -> bool:
@@ -237,7 +258,8 @@ class Narrator:
                 text = " ".join(str(json_from(reply.text).get("line", "")).split())
             except Exception:   # noqa: BLE001 - Init must never stop a round
                 text = ""
-        too_much = event in ("opening", "midway") and level <= 1 and names_a_place(text, obs)
+        hinting = event in ("opening", "midway")
+        too_much = hinting and (names_a_threat_room(text, obs) or (level <= 1 and names_a_place(text, obs)))
         if not text or len(text) > 220 or too_much or hint_leak(text, report, set(hidden_names), set(signals)):
             text = fallback_line(event, ctx, obs, level, seconds_left)
         self.memory.append(text)

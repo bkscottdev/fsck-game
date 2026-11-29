@@ -34,6 +34,14 @@ def main() -> None:
     except config.ConfigError as exc:
         raise SystemExit(f"fsck-game: {exc}") from None
 
+    from fsck.single import release, take_over
+
+    note = take_over()
+    if note:
+        print(note, flush=True)
+    import atexit
+    atexit.register(release)
+
     state = None if args.new else load_progress(config.PROGRESS_FILE)
     if args.explore:
         FsckApp(lambda: connect(settings), state=state).run()

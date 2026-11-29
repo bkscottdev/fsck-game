@@ -97,13 +97,19 @@ LESSONS: tuple[Lesson, ...] = (
              Expect("cleared"), "Right one. Killing a decoy costs nothing but time."),
     )),
     Lesson(3, "Threats in other rooms", steps=(
-        Step("This one hides outside the vault. Read /etc/.lurker for its PID, then see where it stands: ls -l /proc/<PID>/cwd",
-             Expect("command", "", contains="/cwd"), "cwd is the room a process stands in.",
-             teaches=("readlink", "stat"),
+        Step("Until now everything stayed in /etc. From now on, threats can stand in other rooms. First: links. "
+             "Some names point to another place. Type: ls -l /   and find bin. It shows bin -> usr/bin.",
+             Expect("command", "ls", contains="-l"),
+             "The arrow -> shows where a link points. readlink prints only that place.",
+             teaches=("readlink", "stat")),
+        Step("Every process has a link called cwd that points to the room it stands in. This one hides outside "
+             "the vault. Read /etc/.lurker for its PID, then: ls -l /proc/<PID>/cwd",
+             Expect("command", "", contains="/cwd"), "cwd -> shows the room. That is where you must go.",
              practice=practice(dummy("lurker", PRACTICE_ROOM), clues=("echo $THREAT_1 > /etc/.lurker",))),
         Step(f"Go there: cd {PRACTICE_ROOM}   (kill only works from the same room)",
              Expect("room", room=PRACTICE_ROOM)),
-        Step("Now kill it.", Expect("cleared"), "Done. Read the room, walk there, act."),
+        Step("Now kill it. Forgot its PID? Walk into the red letter to see its name, then: ps aux | grep <name>",
+             Expect("cleared"), "Done. Read the clue, find the room, walk there, act."),
     )),
     Lesson(4, "Lookalikes", steps=(
         Step("Two processes share one name; only the one in /srv is real. Go to /srv: cd /srv",

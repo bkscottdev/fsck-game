@@ -21,6 +21,8 @@ import asyncio
 import dataclasses
 import json
 import random
+import re
+import shlex
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +57,33 @@ HINT_LEVEL = {
     2: "Init's hint names only where to look.",
     1: "Init's hint says only that something is wrong and how urgent it is.",
 }
+
+
+def tidy_title(title: str) -> str:
+    """Titles are shown to the player: 'shadow_walker' becomes 'Shadow Walker'."""
+    import re
+    words = re.sub(r"[_\-]+", " ", title).split()
+    text = " ".join(words)[:60]
+    return text.title() if text == text.lower() else text
+
+
+_ECHO = re.compile(r"^echo\s+(.*?)\s*>\s*(\S+)\s*$")
+_PLACEHOLDER_ONLY = re.compile(r"^\$(THREAT|GUARD|DECOY)_\d+$")
+
+
+def tidy_clue(line: str) -> str:
+    """Quote a clue's text properly: the model writes things like
+    echo The threat's lair is in /srv > /etc/.trail  (an unclosed quote).
+    Lines that write a PID ($THREAT_1 etc.) are left alone."""
+    m = _ECHO.match(line.strip())
+    if not m:
+        return line
+    text, path = m.group(1).strip(), m.group(2)
+    if "$" in text:
+        return line
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        text = text[1:-1]
+    return f"echo {shlex.quote(text)} > {path}"
 
 
 def spells_by(round_number: int) -> set[str]:
@@ -97,7 +126,7 @@ You answer with one JSON object and nothing else.
 
 THE JSON FORMAT (all keys required):
 {{
- "title": short name for the round,
+ "title": the round's name: 2 to 5 plain words in Title Case, e.g. "The Quiet Shredder" (no underscores or dashes),
  "taunt": one short, menacing sentence to the player (no PIDs, no answers),
  "hint": one sentence from Init, the machine's guardian spirit. {HINT_LEVEL[diff.hint_level]} Never a PID, a full command, or a hidden file's exact name,
  "launch_after_s": 2 to 5,
@@ -114,10 +143,11 @@ RULES (a challenge that breaks any is rejected):
 {techniques}
 - names: 2-15 characters, lowercase letters, digits or '-', invent creature-like names; never real commands ({', '.join(sorted(RESERVED_NAMES))}).
 - target: a vault file still present: {', '.join(sorted(present))}. Each threat a different file when possible.
-- room: /etc{', or ' + ', '.join(LAIR_ROOMS) + ' or a new room ' + LAIR_ROOT + '/<word>' if 'lair' in diff.techniques else ' only (no other rooms this round)'}. Decoys may also stand in those rooms.
+- room: /etc{', or ' + ', '.join(LAIR_ROOMS) + ' or a new room ' + LAIR_ROOT + '/<word>. Decoys and guards may also stand in those rooms' if 'lair' in diff.techniques else ' only: threats, decoys, guards AND clue files all stay in /etc this round (the player has not learned other rooms yet)'}.
 - payload: exactly one of: "shred -u /etc/<target>", "truncate -s 0 /etc/<target>", "echo <word> > /etc/<target>".
 - guard: "none" unless a guard technique is allowed. respawn/warden need guard_name and guard_room; warden also needs signal, one of {', '.join(WARDEN_SIGNALS)}, and a clue that names that signal.
-- after_launch: clue lines of the form  echo <text or $THREAT_n or $GUARD_n{' or $DECOY_n' if 'false_clue' in diff.techniques else ''}> > <file>  where <file> is /etc/.<word> or {LAIR_ROOT}/.<word> (hidden). At least one clue. Never write to a vault file. The commands you may use in setup/after_launch:
+- Clues must be enough to win, starting from /etc: for every threat, either a clue IN /etc contains its PID ($THREAT_n){" (or, this round, the exact path of its room)" if 'lookalike' in diff.techniques else ""}, or a clue in /etc gives the EXACT folder of another clue that does (e.g. "a note waits in /var/tmp/fsck"). Vague clues like "look" or "look in tmp" are rejected.
+- after_launch: clue lines of the form  echo <text or $THREAT_n or $GUARD_n{' or $DECOY_n' if 'false_clue' in diff.techniques else ''}> > <file>  where <file> is /etc/.<word>{' or ' + LAIR_ROOT + '/.<word>' if 'lair' in diff.techniques else ''} (hidden). At least one clue. Never write to a vault file. The commands you may use in setup/after_launch:
 {agent}
 - solution: what the player types, one command per line, using $THREAT_n / $GUARD_n for PIDs. The player knows only these spells: {', '.join(spells)} (plus cd and help). kill works only when the player first cd's into the process's room.{guard_rules}
 - Make it new: do not reuse these titles: {', '.join(used_titles) or 'none yet'}.
@@ -146,8 +176,9 @@ class Attempt:
 
 async def write_challenge(diff: config.Difficulty, present: set[str], used_titles: list[str],
                           settings: config.Settings, model: str | None = None,
-                          timeout: float = 30.0, retries: int = 1) -> Attempt:
-    """Ask the model for a challenge and check it. One retry with the reasons."""
+                          timeout: float = 30.0, retries: int = 2) -> Attempt:
+    """Ask the model for a challenge and check it. Retries with the reasons
+    (cheap, and it runs in the background minutes before the round)."""
     example = next(iter(cached(diff.round)), None)
     messages = build_prompt(diff, present, used_titles, example)
     start = time.monotonic()
@@ -158,6 +189,8 @@ async def write_challenge(diff: config.Difficulty, present: set[str], used_title
             reply = await chat_with_retries(messages, settings=settings, model=model, timeout=timeout)
             used_model = reply.model
             spec = retarget(parse_spec(json_from(reply.text)), present)
+            spec = dataclasses.replace(spec, title=tidy_title(spec.title),
+                                       after_launch=tuple(tidy_clue(l) for l in spec.after_launch))
             problems = full_problems(spec, diff, present)
         except LLMError as exc:
             problems = [exc.short]

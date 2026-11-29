@@ -159,3 +159,33 @@ def test_labels_are_drawn_but_things_win():
     assert any(style == "label" for row in cells for _, style in row)
     for t in room.things:
         assert cells[t.pos[1]][t.pos[0]][1] != "label"
+
+
+@pytest.mark.parametrize("change, start, lost, word", [
+    ({}, "aaa", False, "ok"),
+    ({"group": "agent", "perms": "rw-rw-r--"}, "aaa", False, "open"),
+    ({"sha256": "bbb"}, "aaa", False, "HIT"),
+    ({"exists": False, "sha256": None}, "aaa", False, "GONE"),
+    ({"sha256": "bbb"}, "aaa", True, "LOST"),
+    ({"sha256": "bbb"}, None, False, "ok"),            # no round started yet: nothing to compare with
+])
+def test_vault_panel_says_what_happened_to_each_file(change, start, lost, word):
+    import dataclasses
+    from fsck.protocol import VaultFile
+    from fsck.render import vault_status
+    f = VaultFile("group", True, "aaa", "rw-r--r--", "root", "root", 0, 0, 10)
+    f = dataclasses.replace(f, **change)
+    assert vault_status(f, start, lost)[0] == word
+
+
+def test_ps_output_hides_fscks_own_lines_but_keeps_the_worlds():
+    from fsck.render import without_plumbing
+    ps = """root  10958  0.0  sudo -n bash -c cd -- /var/tmp/fsck && ps aux | grep glider
+root  10963  0.0  bash -c cd -- /var/tmp/fsck && ps aux | grep glider
+root  10965  0.0  grep glider
+root  31612  0.0  /bin/bash /opt/fsck/bin/glider 24c6
+sprite   88  0.0  /bin/bash /opt/fsck/fsck-launcher /opt/fsck/run/ab12.sh
+root     90  0.0  bash /opt/fsck/run/ab12.sh
+root      1  0.0  /.pilot/tini -- tail -f /dev/null"""
+    kept = without_plumbing(ps).split("\n")
+    assert [l.split()[1] for l in kept] == ["10965", "31612", "1"]

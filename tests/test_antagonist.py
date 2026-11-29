@@ -26,7 +26,7 @@ def test_prompt_states_the_rounds_rules():
 
 def test_round_one_prompt_keeps_threats_in_the_vault():
     system = build_prompt(config.difficulty(1), ALL, [], cached(1)[0])[0]["content"]
-    assert "/etc only (no other rooms this round)" in system
+    assert "threats, decoys, guards AND clue files all stay in /etc this round" in system
 
 
 def test_solutions_must_use_learned_spells():
@@ -110,3 +110,35 @@ async def test_note_is_plain_words_not_raw_errors(monkeypatch, tmp_path):
     make = make_antagonist(lambda: None, settings=None, on_note=notes.append)
     await make(1, config.difficulty(1), None, report())
     assert notes == ["the antagonist's model was busy"]
+
+
+@pytest.mark.parametrize("raw, shown", [
+    ("shadow_walker", "Shadow Walker"), ("vault-breach", "Vault Breach"), ("The Quiet Shredder", "The Quiet Shredder"),
+    ("darkness falls", "Darkness Falls"), ("  Two  liars ", "Two liars"),
+])
+def test_titles_are_tidied_for_the_player(raw, shown):
+    from fsck.antagonist import tidy_title
+    assert tidy_title(raw) == shown
+
+
+def test_round_two_keeps_decoys_and_clues_in_the_vault():
+    import dataclasses as dc
+    from fsck.challenge import Decoy, validate
+    s = cached(2)[0]
+    outside = dc.replace(s, decoys=(Decoy("idler", "/tmp"),) + s.decoys[1:])
+    assert "decoy 1 standing outside the vault uses 'lair'" in " ".join(validate(outside, config.difficulty(2), ALL))
+    clue = dc.replace(s, after_launch=("echo $THREAT_1 > /var/tmp/fsck/.shredder.pid",))
+    assert "outside /etc" in " ".join(validate(clue, config.difficulty(2), ALL))
+
+
+@pytest.mark.parametrize("line, fixed", [
+    ("echo The threat's lair is in /var/tmp/fsck/burrow > /etc/.trail",
+     "echo 'The threat'\"'\"'s lair is in /var/tmp/fsck/burrow' > /etc/.trail"),
+    ("echo 'a note waits in /var/tmp/fsck' > /etc/.help", "echo 'a note waits in /var/tmp/fsck' > /etc/.help"),
+    ("echo $THREAT_1 > /etc/.pid", "echo $THREAT_1 > /etc/.pid"),
+])
+def test_clue_text_is_quoted_properly(line, fixed):
+    from fsck.antagonist import tidy_clue
+    from fsck.rules import check_agent_line
+    assert tidy_clue(line) == fixed
+    assert check_agent_line(tidy_clue(line)).ok

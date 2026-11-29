@@ -85,7 +85,8 @@ def test_job_script_starts_everything_and_hides_which_is_real():
     job = build_job(s, 30, job_id="abcd", seed=1)
     assert len(job.all_tokens) == 2 + 1 + len(s.decoys)               # threats + one warden + decoys
     assert job.threat_tokens < job.all_tokens
-    assert "chown root:agent /etc/fstab && chmod 664 /etc/fstab" in job.script
+    assert "chown 0:$AGENT_GID /etc/fstab && chmod 664 /etc/fstab" in job.script
+    assert "AGENT_GID=$(getent passwd agent | cut -d: -f4)" in job.script
     assert job.script.count("ROLE=decoy") == len(s.decoys)
     assert "ROLE=warden" in job.script and "SIGNAL=USR1" in job.script
     assert "D=$((EPOCHSECONDS + 30))" in job.script
@@ -97,3 +98,17 @@ def test_start_order_is_shuffled():
     s = spec(6)
     orders = {tuple(l for l in build_job(s, 30, seed=k).script.splitlines() if l.startswith("( cd")) for k in range(6)}
     assert len(orders) > 1
+
+
+def test_a_clue_that_names_nothing_is_refused():
+    s = dataclasses.replace(spec(1), after_launch=("echo look > /etc/.corruptor",))
+    assert "no clue names $THREAT_1" in problems(s, 1)
+
+
+def test_clues_must_start_in_the_vault():
+    s = dataclasses.replace(spec(3), after_launch=("echo $THREAT_1 > /var/tmp/fsck/.gnawer",))
+    assert "no clue in /etc" in problems(s, 3)
+
+
+def test_from_round_four_a_room_is_enough():
+    assert "no clue names" not in problems(spec(4), 4)

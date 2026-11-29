@@ -59,9 +59,29 @@ def test_fair_hints_pass():
 
 def test_hint_levels_say_less_as_rounds_get_harder():
     obs = observe(BEFORE, AFTER)
-    assert "ls -a" in template_hint(obs, 3) and "ps -ef" in template_hint(obs, 3)
-    assert template_hint(obs, 2) == "Look in /etc."
+    assert "ls -a in /etc" in template_hint(obs, 3) and "ps -ef" in template_hint(obs, 3)
+    assert template_hint(obs, 2) == "One of them has a protector. Not everything should be stopped first."
     assert template_hint(obs, 1, 42) == "Something is wrong in the machine. 42 seconds left."
+    for level in (1, 2, 3):
+        assert "/var/tmp/fsck/nest" not in template_hint(obs, level)        # never where a threat stands
+
+
+def test_init_is_not_told_where_threats_stand():
+    obs = observe(BEFORE, AFTER)
+    assert obs.rooms                                                        # the engine still knows
+    assert not any("/var/tmp" in f or "nest" in f for f in obs.facts())     # Init is not told
+
+
+async def test_a_hint_naming_the_threats_room_is_replaced(monkeypatch):
+    from fsck import llm
+
+    async def too_helpful(*a, **kw):
+        return llm.Reply('{"line": "The keeper waits in the nest, go there now."}', "m", "Groq", 0.1)
+
+    monkeypatch.setattr(llm, "chat", too_helpful)
+    n = Narrator(settings=object())
+    line = await n.say("opening", obs=observe(BEFORE, AFTER), level=3, report=AFTER)
+    assert "nest" not in line and line.startswith("Something new is running.")
 
 
 async def test_without_a_model_init_still_speaks_and_remembers():
@@ -79,7 +99,7 @@ async def test_a_leaking_model_line_is_replaced(monkeypatch):
     monkeypatch.setattr(llm, "chat", leaky)
     n = Narrator(settings=object())
     line = await n.say("opening", obs=observe(BEFORE, AFTER), level=2, report=AFTER)
-    assert line == "Look in /etc."
+    assert line == "One of them has a protector. Not everything should be stopped first."
 
 
 async def test_level_one_hint_naming_a_place_is_replaced(monkeypatch):

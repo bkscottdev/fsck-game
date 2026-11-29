@@ -224,3 +224,12 @@ def test_the_launchers_own_processes_cannot_be_killed():
                args="bash /opt/fsck/run/abcd.sh")
     assert "fsck itself" in kill_refusal([70], (job,))
     assert job.is_plumbing and not job.is_attack
+
+
+@pytest.mark.parametrize("command, simple", [
+    ("fuser -v .", True), ("lsof +D .", True), ("kill 1234", True), ("ls -a", True),
+    ("ps aux | grep x", False), ("cd etc", False), (": > /usr/lib/ld", False), ("install a b && install c d", False),
+])
+def test_simple_commands_take_over_the_shell(command, simple):
+    from fsck.shell import _can_exec
+    assert _can_exec(command) is simple

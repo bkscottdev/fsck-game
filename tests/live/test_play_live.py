@@ -36,6 +36,8 @@ async def test_round_one_is_won_by_reading_the_clue_and_killing_in_the_room(app)
         pid = app.engine.challenge.pids["THREAT_1"]
         await until(pilot, lambda: any(l.startswith("Init: ") for l in term_text(app)), 30)   # Init's opening hint
         assert "/etc" in app._threat_rooms()
+        assert "1 threat" in str(app._status()) and "/etc" not in str(app._status()).split("⚠")[-1]
+        assert app.alert_doors() == set()                                      # no door points the way
 
         await type_command(pilot, app, f"kill {pid}")                            # from / : refused
         assert any("not in this room" in l for l in term_text(app))

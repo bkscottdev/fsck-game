@@ -9,12 +9,22 @@ motion. (Layer 5 puts the allowed-command check in front of player input.)
 from __future__ import annotations
 
 import asyncio
+import shlex
 from dataclasses import dataclass, field
 from typing import Callable, Literal
 
 from fsck.protocol import ExecResult, WorldBackend, WorldUnreachable
 
 Who = Literal["you", "agent", "engine"]
+
+_SHELL_ONLY = ("cd", ":", "true", "false", "exit")
+_OPERATORS = ("|", "&", ";", ">", "<", "$(", "`")
+
+
+def _can_exec(command: str) -> bool:
+    """A single program with arguments (no pipes, redirections or shell built-ins)."""
+    words = command.split()
+    return bool(words) and words[0] not in _SHELL_ONLY and not any(op in command for op in _OPERATORS)
 
 
 @dataclass(frozen=True)
@@ -40,12 +50,23 @@ class Shell:
                   as_root: bool = True) -> LogLine:
         """Run `command` with bash in `cwd` on the world. Never raises for a dead
         world: the returned line has result None, and the heartbeat notices."""
+        # Enter the room inside the script rather than asking the API to start
+        # there: if the room has gone (a restore removed it), bash says so
+        # plainly instead of the command failing to start at all.
+        # 2>&1: merge the two output channels in the order the command writes
+        # them, as a terminal shows them (fuser -v writes its PIDs and its table
+        # to different channels; shown apart, the PID left its row).
+        script = f"cd -- {shlex.quote(cwd)} && {{ {command}\n}} 2>&1"
+        if _can_exec(command):
+            # A simple command takes over the shell (exec), so fsck's own shell
+            # does not stand in the room and show up in fuser -v . or lsof +D .
+            script = f"cd -- {shlex.quote(cwd)} && exec 2>&1 && exec {command}"
         result: ExecResult | None = None
         for attempt in range(2):
             # One retry: connections to the world sometimes drop (seen on 28 Nov).
             # Every command fsck allows is safe to run twice.
             try:
-                result = await self.backend.exec(command, timeout=timeout, cwd=cwd, as_root=as_root)
+                result = await self.backend.exec(script, timeout=timeout, cwd="/", as_root=as_root)
                 break
             except WorldUnreachable:
                 if attempt == 0:

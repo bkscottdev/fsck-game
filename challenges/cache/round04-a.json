@@ -27,7 +27,7 @@
     }
   ],
   "after_launch": [
-    "echo 'the real one works where nobody looks' > /etc/.eraser"
+    "echo 'the real eraser works in /srv' > /etc/.eraser"
   ],
   "solution": [
     "ps aux",

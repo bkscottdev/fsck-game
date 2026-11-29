@@ -34,3 +34,6 @@ async def test_a_model_written_round_launches_on_the_world(tmp_path, monkeypatch
         await until(pilot, lambda: app.engine.narrator and app.engine.narrator.memory, 30)   # Init spoke
         assert any(l.startswith("Init: ") for l in term_text(app))
         await ch.cleanup(app.shell)
+        # The round opened its target to the agent: put the vault back for the next tests.
+        from fsck import provision
+        await app.controller.backend.exec(provision.restore_vault_script(), timeout=30)

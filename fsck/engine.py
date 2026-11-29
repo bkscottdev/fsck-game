@@ -214,6 +214,7 @@ class Engine:
     deadline: float | None = None
     threat_pids: set[int] = field(default_factory=set)
     phase: str = "starting"
+    baseline: dict = field(default_factory=dict)   # vault fingerprints at this round's start
 
     # Init's voice (fsck.narrator); None = ready-made sentences only.
     narrator: object | None = None
@@ -475,6 +476,7 @@ class Engine:
         while report is None:
             report = await self._read_vault()
         baseline = baseline_of(report.vault)
+        self.baseline = baseline     # the screen compares the vault against it
         challenge = await self.make_challenge(n, diff, self.state, report)
         self.challenge = challenge
         self.phase = "active"

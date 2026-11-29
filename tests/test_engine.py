@@ -355,7 +355,7 @@ async def test_init_reacts_to_what_happens_in_the_round():
     said = [m for k, m in events if k == "init"]
     assert any("harmless" in m for m in said), said
     assert any("That was the last" in m for m in said), said
-    assert any(m.startswith("Init: Something new stands in /etc") for m in said), said
+    assert any(m.startswith("Init: Something new is running.") for m in said), said
 
 
 

@@ -60,8 +60,8 @@
   "after_launch": [
     "echo 'blight answers to QUIT' > /etc/.sentry",
     "echo $DECOY_4 > /etc/.rot",
-    "echo $THREAT_3 > /var/tmp/fsck/.rot",
-    "echo 'the sire guards the ender' > /etc/.ender"
+    "echo $THREAT_3 > /etc/.rotten",
+    "echo 'the sire guards the ender, who sleeps in /srv' > /etc/.ender"
   ],
   "solution": [
     "cd /etc",

@@ -166,6 +166,25 @@ def grid_cells(room: Room, player: Pos, monsters: list[Monster],
     return cells
 
 
+def vault_status(f, start_sha: str | None, lost: bool) -> tuple[str, str]:
+    """One vault file's word in the side panel, and its colour.
+        LOST   judged lost this run
+        GONE   deleted
+        HIT    its contents differ from the start of this round
+        open   another user can write it: a threat could reach it (seal it)
+        ok     untouched and sealed"""
+    if lost:
+        return "LOST", "bold red"
+    if not f.exists:
+        return "GONE", "bold red"
+    if start_sha and f.sha256 and f.sha256 != start_sha:
+        return "HIT", "bold red"
+    perms = f.perms or ""
+    if len(perms) >= 8 and (perms[4] == "w" and f.group != "root" or perms[7] == "w"):
+        return "open", "dark_orange"
+    return "ok", "green"
+
+
 def breadcrumb(path: str) -> str:
     parts = [p for p in path.split("/") if p]
     return "/ " + " › ".join(parts) if parts else "/"
@@ -200,6 +219,15 @@ def clean(line: str) -> str:
 def wrap(line: str, width: int = WIDTH) -> list[str]:
     return textwrap.wrap(line, width, replace_whitespace=False, drop_whitespace=False,
                          break_on_hyphens=False) or [""]
+
+
+# Lines that are fsck's own way of running a command (sudo -n bash -c "cd -- <room> && ..."),
+# not processes of the world. Hidden from ps output: they are noise to the player.
+_PLUMBING = re.compile(r"sudo -n bash -c cd -- |bash -c cd -- |/opt/fsck/fsck-launcher|bash /opt/fsck/run/|/opt/fsck/reporter\.sh")
+
+
+def without_plumbing(text: str) -> str:
+    return "\n".join(l for l in text.split("\n") if not _PLUMBING.search(l))
 
 
 def refusal_lines(message: str) -> list[str]:
@@ -256,7 +284,7 @@ class Terminal:
         if result is None:
             self.add("(the world did not answer)", "red")
             return
-        out = (result.stdout + result.stderr).rstrip("\n")
+        out = without_plumbing((result.stdout + result.stderr).rstrip("\n"))
         if out:
             self.add(out)
         if result.code != 0:
@@ -470,6 +498,14 @@ class FsckApp(App):
         yield Input(id="command", placeholder="type a command, Enter to run, Esc to go back", disabled=True)
 
     async def on_mount(self) -> None:
+        # A stop or hang-up quits normally, so the round's threats are cleared.
+        import signal
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            try:
+                loop.add_signal_handler(sig, self.exit)
+            except (NotImplementedError, RuntimeError):
+                pass
         self.controller, self._client = self._connect()
         self.shell = Shell(self.controller.backend)
         self.shell.listeners.append(self._on_log)
@@ -538,9 +574,17 @@ class FsckApp(App):
         return ch.threat_rooms(self.report)
 
     def alert_doors(self) -> set[str]:
-        if self.room is None:
-            return set()
-        return doors_toward(self.room, self._threat_rooms())
+        """No door points the way to a threat: finding it is the player's job
+        (playtest 28 Nov: red doors plus the room on the status line meant the
+        clues were never needed)."""
+        return set()
+
+    def _threats_running(self) -> int:
+        ch = self.engine.challenge if self.engine else None
+        if ch is None or self.report is None or self.report.procs is None or not hasattr(ch, "token_of"):
+            return 0
+        return sum(1 for p in self.report.procs
+                   if (tok := ch.token_of(p)) and ch.kind_of(tok) == "threat")
 
     def moving_monsters(self) -> list[Monster]:
         """Threats walk toward their target over the countdown (the telegraph)."""
@@ -567,6 +611,16 @@ class FsckApp(App):
     def note(self, text: str) -> None:
         self.terminal.add(text, "grey50")
         self._redraw()
+
+    async def _recheck_room(self) -> None:
+        """After a restore the world is as it was at the round's start: the room
+        the player stood in may not exist any more. Move them to / if so."""
+        if self.room is None:
+            return
+        report = await self.controller.read(self.room.path)
+        if report is None or not report.cwd_exists:
+            self.terminal.add(f"{self.room.path} no longer exists after the restore; you are back at /.", "grey62")
+            await self.go("/", None)
 
     async def _wait_for_continue(self) -> None:
         """The engine waits here after a crash until the player presses Enter."""
@@ -652,6 +706,12 @@ class FsckApp(App):
         self.travel = []
         if self.engine is not None:
             self.engine.notice("room", path=room.path)
+            visible = [m for m in self.monsters]
+            if visible:
+                letters = ", ".join(sorted({m.glyph for m in visible}))
+                self.terminal.add(f"There {'is a process' if len(visible) == 1 else f'are {len(visible)} processes'} "
+                                  f"in this room ({letters}). It may be a decoy: the clues tell you which "
+                                  f"process is real.", "grey62")
         if room.dark:
             self.terminal.add("This room is dark: its listing cannot be read. Press / and type cd <name> to move on.", "grey62")
         self._redraw()
@@ -686,6 +746,7 @@ class FsckApp(App):
                 self.blocking = None
                 self._continue.set()
                 self._redraw()
+                self.run_worker(self._recheck_room(), exclusive=False)
             return
         if self.command_mode:
             if key == "escape":
@@ -837,7 +898,8 @@ class FsckApp(App):
             return
         monster = next((m for m in self.monsters if m.pos == target), None)
         if monster:
-            self.terminal.add(f"{monster.comm} (process {monster.pid}) blocks the way.", "red")
+            self.terminal.add(f"A process called {monster.comm} blocks the way. "
+                              f"Is it the real threat? Check the clues.", "red")
             self._redraw()
             return
         if self.room.blocked(target):
@@ -932,9 +994,9 @@ class FsckApp(App):
             st = self.engine.state
             t.append(f"   round {min(st.round, config.ROUNDS)}/{config.ROUNDS}  ", style="bold")
             t.append("♥" * st.lives + "♡" * (config.LIVES - st.lives), style="bold red")
-            rooms = self._threat_rooms()
-            if rooms:
-                t.append(f"  ⚠ {', '.join(sorted(rooms))}", style="bold red")
+            running = self._threats_running()
+            if running:
+                t.append(f"  ⚠ {running} threat{'s' if running != 1 else ''}", style="bold red")
             left = self.engine.seconds_left()
             if left is not None:
                 t.append(f"  ⏱ {left:4.0f}s", style="bold dark_orange" if left < 10 else "bold")
@@ -965,9 +1027,12 @@ class FsckApp(App):
         if vault is None:
             t.append(" unreadable\n", style="red")
         else:
+            lost = set(self.engine.state.lost_since_crash) if self.engine else set()
+            baseline = self.engine.baseline if self.engine else {}
             for f in vault.files:
+                word, style = vault_status(f, baseline.get(f.name), f.name in lost)
                 t.append(f" {f.name:<8}")
-                t.append(" ok\n" if f.exists else " GONE\n", style="green" if f.exists else "bold red")
+                t.append(f" {word}\n", style=style)
         t.append("─" * w + "\n", style="grey37")
         room = self.room
         if room is not None:

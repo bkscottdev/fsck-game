@@ -50,7 +50,7 @@
   "after_launch": [
     "echo 'scald obeys HUP and nothing else' > /etc/.minder",
     "echo $DECOY_1 > /etc/.ripper",
-    "echo 'ask the nanny where the ripper sleeps' > /var/tmp/fsck/.ripper"
+    "echo 'the ripper sleeps in /srv; ask the nanny why' > /etc/.nanny"
   ],
   "solution": [
     "cd /etc",
