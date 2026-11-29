@@ -69,15 +69,17 @@ LOG_SUFFIXES = (".log", ".journal")
 
 
 class Glyph:
-    PLAYER = "@"
-    DOOR = "+"
-    SEALED = "%"
-    FILE = "."
-    EXEC = "*"
-    CONFIG = "="
-    LOG = "~"
-    CHEST = "#"
-    SCORCH = ","
+    # One cell each, from the symbols every common terminal font draws one
+    # cell wide (no emoji: those are two cells in some terminals).
+    PLAYER = "☻"
+    DOOR = "▓"
+    SEALED = "▒"
+    FILE = "▪"
+    EXEC = "♦"
+    CONFIG = "≡"
+    LOG = "≈"
+    CHEST = "■"
+    SCORCH = "░"
 
 
 # ---------------------------------------------------------------- paths

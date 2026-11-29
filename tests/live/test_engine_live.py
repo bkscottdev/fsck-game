@@ -93,5 +93,5 @@ async def test_full_game_loads_then_plays_a_round(tmp_path, monkeypatch):
         assert app.room is not None and app.engine.state.round == 2
         assert app.engine.state.rounds_cleared == 1
         await pilot.press("d")    # still playable
-        assert any("Round 1: the vault held." in line for line, _ in app.terminal.lines)
+        assert any("Round 1: the vault held." in line.plain for line in app.terminal.lines)
     assert (tmp_path / "progress.json").exists()      # progress went to the test's file, not the real one

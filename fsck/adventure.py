@@ -627,8 +627,10 @@ class Adventure:
             if outcome == "lesson":
                 outcome = await self._run_lesson(q)
             if outcome in ("start", "lesson-done"):
-                self.on_event("quest", f"Quest: {q.title}. Your goal again:")
-                self.goal_lines(self.current)
+                if outcome == "lesson-done":
+                    # A clear line between the lesson and the quest (playtest 29 Nov).
+                    self.on_event("quest_back", q.title)
+                    self.goal_lines(self.current)
                 outcome = await self._play(self.current)
             if outcome == "done":
                 self.state.coins += q.reward
@@ -636,7 +638,7 @@ class Adventure:
                 voice = "agent" if q.by == "agent" else "init"
                 line = ("You undid my work. Take your coins; it will not happen twice." if q.by == "agent"
                         else f"Treasure! The quest is complete.")
-                self.on_event("reward", f"+{q.reward} coins (you have {self.state.coins}).")
+                self.on_event("treasure", f"+{q.reward} coins (you have {self.state.coins})")
                 self.on_event(voice, line)
             else:
                 self.state.skipped.append(q.title)
@@ -678,8 +680,8 @@ class Adventure:
         with ACTIVITY.doing("Init is preparing your lesson"):
             lesson = await self._lesson_task
         n = len(lesson.units)
-        self.on_event("lesson", f"Lesson: {lesson.title}  ({n} unit{'s' if n != 1 else ''}; "
-                                f"skip skips a unit, start jumps to the quest)")
+        self.on_event("lesson", lesson.title)
+        self.on_event("meta", f"{n} unit{'s' if n != 1 else ''} · skip skips a unit · start jumps to the quest")
         base = f"{PRACTICE_ROOT}/{slug_of(q.title)}"
         self._log_lesson(q, lesson)
         for i, unit in enumerate(lesson.units, 1):
@@ -691,16 +693,15 @@ class Adventure:
                 debug(f"unit {i} of '{q.title}' could not be set up: {exc}")
                 self.on_event("note", f"Unit {i} could not be prepared; moving on to the next.")
                 continue
-            self.on_event("unit", f"Unit {i}/{n}: {unit.title}")
+            self.on_event("unit", f"Unit {i}/{n} · {unit.title}")
             # Each unit has its own files. Playtest 29 Nov: the player stayed in
             # unit 1's folder, practised on its files, and nothing answered.
             self.on_event("goto", p.folder)
-            self.on_event("note", f"Init moves you to this unit's folder: {p.folder}")
             self.on_event("init", unit.concept)
             try:
                 with ACTIVITY.doing("Init is running the demo"):
                     demo = await _run(self.backend, as_adventurer(unit.demo, p.folder), timeout=20)
-                self.on_event("demo", f"Init shows you:  $ {unit.demo}")
+                self.on_event("demo", unit.demo)
                 for line in demo.stdout.rstrip().splitlines()[:12]:
                     self.on_event("demo_out", line)
             except WorldUnreachable:
@@ -715,7 +716,7 @@ class Adventure:
                     if cmd not in self.state.practiced:
                         self.state.practiced.append(cmd)
                 self._save()
-                self.on_event("reward", f"Unit {i} done.")
+                self.on_event("unit_done", f"Unit {i} done")
             else:
                 self.on_event("note", f"Unit {i} skipped.")
         self.unit_at = None
@@ -724,9 +725,9 @@ class Adventure:
     def _announce(self, p: Prepared) -> None:
         q = p.quest
         who = "agent" if q.by == "agent" else "init"
-        self.on_event("quest", f"{'Sabotage' if q.by == 'agent' else 'Quest'}: {q.title}   "
-                               f"(reward {q.reward} coins, skill: {q.skill})")
-        self.on_event(who, q.story)
+        self.on_event("sabotage" if q.by == "agent" else "quest", q.title)
+        self.on_event("meta", f"◆ {q.reward} coins · skill: {q.skill}")
+        self.on_event(f"{who}_story", q.story)
         self.goal_lines(p)
 
     def goal_lines(self, p: Prepared | None = None, label: str = "Goal") -> None:
@@ -734,8 +735,8 @@ class Adventure:
         if p is None:
             self.on_event("note", "No quest right now; one is on its way.")
             return
-        self.on_event("goal", f"{label}: {p.quest.goal}")
-        self.on_event("goal", f"Folder: {p.folder}   (cd {p.folder})")
+        self.on_event("task" if label == "Your turn" else "goal", p.quest.goal)
+        self.on_event("folder", p.folder)
 
     def _log_lesson(self, q: Quest, lesson: Lesson) -> None:
         try:

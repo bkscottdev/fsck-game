@@ -19,7 +19,7 @@ KEY_TOWARD = {Wall.N: "w", Wall.S: "s", Wall.E: "d", Wall.W: "a"}
 
 
 def term_text(app) -> list[str]:
-    return [line for line, _ in app.terminal.lines]
+    return [line.plain for line in app.terminal.lines]
 
 
 async def until(pilot, check, timeout=15.0):

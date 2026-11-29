@@ -9,7 +9,7 @@ from fsck.render import (
 )
 from fsck.rules import check_player
 from fsck.shell import LogLine
-from fsck.world import COLS, ROWS, Atlas, Wall
+from fsck.world import COLS, ROWS, Atlas, Glyph, Wall
 from tests.fakes import fixture
 
 
@@ -60,12 +60,12 @@ def test_grid_has_room_size_and_draws_everything():
     room = Atlas().enter(parse_report(fixture("report_etc.json")), came_through=Wall.E)
     cells = grid_cells(room, (5, 5), [])
     assert len(cells) == ROWS and all(len(r) == COLS for r in cells)
-    assert cells[5][5] == ("@", "player")
+    assert cells[5][5] == (Glyph.PLAYER, "player")
     parent = room.door_to("/")
-    assert cells[parent.pos[1]][parent.pos[0]] == ("+", "door")
+    assert cells[parent.pos[1]][parent.pos[0]] == (Glyph.DOOR, "door")
     vault = next(t for t in room.things if t.vault)
     assert cells[vault.pos[1]][vault.pos[0]][1] == "vault"
-    assert cells[room.chest[1]][room.chest[0]] == ("#", "chest")
+    assert cells[room.chest[1]][room.chest[0]] == (Glyph.CHEST, "chest")
 
 
 # ---------------------------------------------------------------- terminal
@@ -74,7 +74,29 @@ def test_terminal_keeps_history_and_shows_the_newest():
     term = Terminal(width=20, rows=3)
     term.command(LogLine("you", "/etc", "cat passwd", ExecResult(0, "a\nb\nc\nd\n", "")))
     assert [t for t, _ in term.visible()] == ["b", "c", "d"]
-    assert term.lines[0] == ("$ cat passwd", "bold green")
+    assert term.lines[0].plain == "$ cat passwd"
+    assert term.wrapped()[0].text == "/etc $ cat passwd"     # the prompt shows the folder
+
+
+def test_command_output_is_drawn_exactly_as_printed():
+    term = Terminal(width=40, rows=10)
+    out = "  a  b\tc\n   indented\n"
+    term.command(LogLine("you", "/", "x", ExecResult(0, out, "")))
+    assert [r.text for r in term.wrapped()[1:]] == ["  a  b  c", "   indented"]
+
+
+def test_speech_wraps_under_the_badge_and_portraits_are_whole():
+    from fsck.render import SPEAKERS, banner, speech
+    term = Terminal(width=30, rows=20)
+    term.put(speech("Init", "one two three four five six seven"))
+    rows = [r.text for r in term.wrapped()]
+    badge = SPEAKERS["Init"]["badge"]
+    assert rows[0].startswith(badge) and all(r.startswith(" " * len(badge)) for r in rows[1:])
+    assert term.lines[0].plain == "Init: one two three four five six seven"
+    term.put(speech("agent", "hi", portrait=True))
+    assert len(term.wrapped()) == len(rows) + len(SPEAKERS["agent"]["portrait"])
+    term.put(banner("QUEST · A very long title that does not fit", "magenta", right="◆ 25 coins"))
+    assert all(len(r.text) == 30 for r in term.wrapped()[-1:])
 
 
 def test_terminal_scrolls_within_bounds():
@@ -120,7 +142,7 @@ def test_failed_and_unanswered_commands_say_so():
     term = Terminal()
     term.command(LogLine("you", "/", "cat nope", ExecResult(1, "", "cat: nope: No such file")))
     term.command(LogLine("agent", "/", "sleep 9", None))
-    text = [t for t, _ in term.lines]
+    text = [l.plain for l in term.lines]
     assert "(exit status 1)" in text and "(the world did not answer)" in text
     assert "agent$ sleep 9" in text
 

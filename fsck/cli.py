@@ -1,7 +1,9 @@
 """fsck-game entry point. Run on the game Sprite:
 
-    uv run fsck-game          resume a run in progress, or start one
-    uv run fsck-game --new    start a new run
+    uv run fsck-game              a menu: challenge (resume or new) or adventure
+    uv run fsck-game --challenge  skip the menu: resume a run in progress, or start one
+    uv run fsck-game --new        skip the menu: start a new challenge run
+    uv run fsck-game --adventure  skip the menu: adventure mode
     uv run fsck-game --explore    walk the world with no rounds
 """
 
@@ -29,6 +31,8 @@ def main() -> None:
     parser.add_argument("--no-antagonist", action="store_true", help="use only the hand-written challenges")
     parser.add_argument("--adventure", action="store_true",
                         help="adventure mode: untimed quests that teach bash; earn coins")
+    parser.add_argument("--challenge", action="store_true",
+                        help="challenge mode without the menu: resume a run, or start one")
     args = parser.parse_args()
 
     try:
@@ -45,6 +49,17 @@ def main() -> None:
     atexit.register(release)
 
     state = None if args.new else load_progress(config.PROGRESS_FILE)
+    if not (args.adventure or args.challenge or args.new or args.explore):
+        from fsck.adventure import AdventureState
+        from fsck.menu import ask
+
+        saved = AdventureState.load()
+        choice = ask(state.round if state else None, saved.coins, len(saved.completed))
+        if choice is None:
+            return
+        args.adventure = choice == "adventure"
+        if choice == "new":
+            state = None
     if args.adventure:
         from fsck.adventure import ADVENTURE_DEPTH
         config.MAX_DEPTH = ADVENTURE_DEPTH     # quests nest folders deeper than the rounds' rooms

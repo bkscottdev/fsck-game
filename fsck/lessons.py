@@ -61,7 +61,7 @@ def dummy(name: str, room: str, **guard) -> Threat:
 
 LESSONS: tuple[Lesson, ...] = (
     Lesson(1, "Finding your way", steps=(
-        Step("You are the @. Walk with W A S D. Doors are yellow +. Walk through the door to etc: that room is /etc, the vault.",
+        Step("You are the ☻. Walk with W A S D. Doors are the yellow ▓ blocks in the walls. Walk through the door to etc: that room is /etc, the vault.",
              Expect("room", room="/etc"), "This is the vault. The gold files are what the agent wants to destroy."),
         Step("Every room is a directory. Press / to type a command, then type: ls",
              Expect("command", "ls", room="/etc"), "ls lists the room. Press Esc to stop typing; / types again.",
@@ -108,7 +108,7 @@ LESSONS: tuple[Lesson, ...] = (
              practice=practice(dummy("lurker", PRACTICE_ROOM), clues=("echo $THREAT_1 > /etc/.lurker",))),
         Step(f"Go there: cd {PRACTICE_ROOM}   (kill only works from the same room)",
              Expect("room", room=PRACTICE_ROOM)),
-        Step("Now kill it. Forgot its PID? Walk into the red letter to see its name, then: ps aux | grep <name>",
+        Step("Now kill it. Forgot its PID? Walk into its red letter (a process) to see its name, then: ps aux | grep <name>",
              Expect("cleared"), "Done. Read the clue, find the room, walk there, act."),
     )),
     Lesson(4, "Lookalikes", steps=(

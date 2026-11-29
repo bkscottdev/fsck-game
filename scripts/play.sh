@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Start the game on the game Sprite, in this terminal.
 #
-#   scripts/play.sh              resume a run, or start one
-#   scripts/play.sh --new        start a new run
+#   scripts/play.sh              a menu: challenge or adventure
+#   scripts/play.sh --challenge  resume a run, or start one (no menu)
+#   scripts/play.sh --new        start a new run (no menu)
+#   scripts/play.sh --adventure  adventure mode (no menu)
 #   scripts/play.sh --no-lessons --explore ...   (any fsck-game option)
 #
 # Why TERM is changed: in terminal mode the sprite CLI first asks the terminal

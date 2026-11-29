@@ -65,10 +65,10 @@ TRAVEL_KEYS = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 STYLE = {
     "wall": "grey37",
     "floor": "",
-    "player": "bold cyan",
+    "player": "bold bright_cyan",
     "door": "bold yellow",
     "sealed": "dim yellow",
-    "monster": "bold red",
+    "monster": "bold white on red3",   # a process: its first letter on red
     "vault": "bold black on gold1",
     "file": "white",
     "exec": "green",
@@ -81,6 +81,13 @@ STYLE = {
     "label": "yellow dim",
     "label_sealed": "grey35",
 }
+# The key under the side panel: what each map symbol is (two per row).
+LEGEND = (   # short words on the left, so each row fits the panel
+    ((Glyph.PLAYER, "player", "you"), (Glyph.DOOR, "door", "door")),
+    ((Glyph.FILE, "file", "file"), ("p", "monster", "process")),
+    ((Glyph.LOG, "log", "log"), (Glyph.EXEC, "exec", "program")),
+    ((Glyph.CHEST, "chest", "more"), (Glyph.CONFIG, "config", "config")),
+)
 GLYPH_STYLE = {Glyph.FILE: "file", Glyph.EXEC: "exec", Glyph.CONFIG: "config", Glyph.LOG: "log"}
 
 PROMPT_STYLE = {"you": "bold green", "agent": "bold red", "engine": "bold grey62"}
@@ -88,10 +95,8 @@ PROMPT = {"you": "$", "agent": "agent$", "engine": "fsck$"}
 
 PREVIEW_MAX_BYTES = 20_000
 
-ADVENTURE_STYLE = {
-    "adventure": "bold cyan", "quest": "bold magenta", "goal": "bold white", "reward": "bold green",
-    "note": "grey62", "offer": "bold cyan", "lesson": "bold cyan", "unit": "bold cyan",
-    "demo": "bold gold1", "demo_out": "grey70",
+ADVENTURE_STYLE = {   # events without a shape of their own below
+    "note": "grey58", "demo_out": "grey70",
 }
 
 EVENT_STYLE = {
@@ -154,7 +159,7 @@ def grid_cells(room: Room, player: Pos, monsters: list[Monster],
     for y in range(ROWS):
         cells[y][0] = ("│", wall)
         cells[y][LAST_X] = ("│", wall)
-    for (x, y), ch in (((0, 0), "┌"), ((LAST_X, 0), "┐"), ((0, LAST_Y), "└"), ((LAST_X, LAST_Y), "┘")):
+    for (x, y), ch in (((0, 0), "╭"), ((LAST_X, 0), "╮"), ((0, LAST_Y), "╰"), ((LAST_X, LAST_Y), "╯")):
         cells[y][x] = (ch, wall)
     if not room.dark:
         for x, y, ch, style in door_labels(room):
@@ -259,35 +264,212 @@ def travel_lines(travel: list[tuple[str, str]], width: int = WIDTH) -> list[str]
 
 # ---------------------------------------------------------------- terminal history
 
+# Who speaks, drawn at the left of their lines. Badges are the same width so
+# speech lines up; portraits open a story (a quest, a round's taunt).
+SPEAKERS = {
+    "Init": {"badge": "◉ Init  ▏", "badge_style": "bold gold1", "style": "light_goldenrod2",
+             "portrait": ("╭───╮ ", "│◉ ◉│ ", "│ ◡ │ ", "╰───╯ ", " Init ")},
+    "agent": {"badge": "▼ agent ▏", "badge_style": "bold red", "style": "indian_red1",
+              "portrait": ("▛▀▀▀▜ ", "▌◣ ◢▐ ", "▌ ▄ ▐ ", "▙▄▄▄▟ ", "agent ")},
+}
+
+
+@dataclass(frozen=True)
+class Line:
+    """One logical line of the terminal pane. Drawn as one or more rows:
+
+        text          wrapped to the pane, in `style`
+        label         a left column, one entry per row (a badge, or a portrait);
+                      wrapped rows after it are indented under it
+        rule          drawn as a full-width banner of this character, with
+                      `text` on the left and `right` on the right
+        plain         how tests and searches see it (default: the text)
+    """
+
+    text: str
+    style: str = ""
+    label: tuple[str, ...] = ()
+    label_style: str = ""
+    rule: str = ""
+    right: str = ""
+    plain: str = ""
+    hang: bool = True     # False: wrapped rows start at the left edge (a prompt)
+
+    def __post_init__(self) -> None:
+        if not self.plain:
+            object.__setattr__(self, "plain", self.text)
+
+    def rows(self, width: int) -> list["Row"]:
+        if self.rule:
+            left = f"{self.rule * 2} {self.text} "
+            right = f" {self.right} {self.rule * 2}" if self.right else ""
+            if len(left) + len(right) + 2 > width:
+                left = left[: max(4, width - len(right) - 3)] + "… "
+            fill = self.rule * max(0, width - len(left) - len(right))
+            return [Row(left + fill + right, ((left + fill + right, self.style),))]
+        if self.label and not self.hang:
+            lab = self.label[0]
+            out = []
+            for i, piece in enumerate(wrap(lab + self.text, width)):
+                if i == 0:
+                    out.append(Row(piece, ((piece[:len(lab)], self.label_style), (piece[len(lab):], self.style))))
+                else:
+                    out.append(Row(piece, ((piece, self.style),)))
+            return out
+        lw = max((len(l) for l in self.label), default=0)
+        pieces = wrap(self.text, max(10, width - lw))
+        pieces += [""] * (len(self.label) - len(pieces))          # a portrait is drawn whole
+        out = []
+        if lw:   # a wrapped speech row starts under the text, not one space in
+            pieces = [p if i == 0 else p.lstrip(" ") for i, p in enumerate(pieces)]
+        for i, piece in enumerate(pieces):
+            lab = self.label[i] if i < len(self.label) else " " * lw
+            segs = ((lab, self.label_style), (piece, self.style)) if lw else ((piece, self.style),)
+            out.append(Row(lab + piece, segs))
+        return out
+
+
+class Row(tuple):
+    """A drawn row: (text, segments). Unpacks as (text, segments)."""
+
+    def __new__(cls, text: str, segments: tuple[tuple[str, str], ...]):
+        return super().__new__(cls, (text, segments))
+
+    @property
+    def text(self) -> str:
+        return self[0]
+
+
+def speech(who: str, text: str, portrait: bool = False) -> Line:
+    """A line spoken by Init or the agent, with their badge (or portrait)."""
+    sp = SPEAKERS[who]
+    label = sp["portrait"] if portrait else (sp["badge"],)
+    return Line(text, sp["style"], label, sp["badge_style"], plain=f"{who}: {text}")
+
+
+def banner(text: str, style: str, right: str = "", rule: str = "═") -> Line:
+    return Line(text, f"bold {style}" if "bold" not in style else style, rule=rule, right=right)
+
+
+def short_cwd(path: str, home: str = "") -> str:
+    """The prompt's folder: ~ for the home folder, and only the last two
+    folders of a long path."""
+    if home and (path == home or path.startswith(home + "/")):
+        path = "~" + path[len(home):]
+    parts = path.split("/")
+    if len(path) > 28 and len(parts) > 3:
+        path = "…/" + "/".join(parts[-2:])
+    return path
+
+
+def adventure_lines(kind: str, message: str) -> list["Line | None"]:
+    """How one adventure event is drawn. None is an empty row (kept single).
+
+    Quests, sabotage and lessons open with a full-width banner, so it is
+    clear where one ends and the next begins; Init and the agent speak
+    beside their badge, and tell a quest's story beside their portrait."""
+    if kind == "adventure":
+        return [banner("ADVENTURE", "cyan"), speech("Init", message)]
+    if kind == "quest":
+        return [None, banner(f"✦ QUEST · {message}", "magenta")]
+    if kind == "sabotage":
+        return [None, banner(f"▼ SABOTAGE · {message}", "red")]
+    if kind == "quest_back":
+        return [None, banner(f"✦ QUEST · {message}", "magenta", right="the lesson is over")]
+    if kind == "lesson":
+        return [None, banner(f"✎ LESSON · {message}", "cyan", rule="─")]
+    if kind == "unit":
+        return [None, Line(f"┄┄ {message} ┄┄", "bold cyan")]
+    if kind == "meta":
+        return [Line(message, "grey62")]
+    if kind in ("init_story", "agent_story"):
+        return [speech("Init" if kind == "init_story" else "agent", message, portrait=True)]
+    if kind in ("init", "agent"):
+        return [speech("Init" if kind == "init" else "agent", message)]
+    if kind in ("goal", "task"):
+        label = "GOAL      ▸ " if kind == "goal" else "YOUR TURN ▸ "
+        return [Line(message, "bold white", (label,), "bold magenta" if kind == "goal" else "bold cyan",
+                     plain=f"{'Goal' if kind == 'goal' else 'Your turn'}: {message}")]
+    if kind == "folder":
+        short = "~" + message[len(ADVENTURE_HOME):] if message.startswith(ADVENTURE_HOME + "/") else message
+        return [Line(f"cd {short}", "grey70", ("FOLDER    ▸ ",), "grey50", plain=f"Folder: {message}")]
+    if kind == "offer":
+        return [Line(message, "bold cyan", ("? ",), "bold cyan")]
+    if kind == "demo":
+        return [Line(message, "bold gold1", ("Init shows you: $ ",), "gold3", plain=f"Init shows you: $ {message}")]
+    if kind == "unit_done":
+        return [Line(f"✔ {message}", "bold green", plain=message)]
+    if kind == "treasure":
+        return [Line(f"✦ {message} ✦", "bold black on gold1", plain=message)]
+    if kind == "note":
+        return [Line(f"· {message}", "grey58", plain=message)]
+    return [Line(message, ADVENTURE_STYLE.get(kind, ""))]
+
+
+def round_lines(kind: str, message: str, opens_round: bool = False) -> list["Line | None"]:
+    """How one event of the defence game is drawn (see adventure_lines)."""
+    for who in ("Init", "agent"):
+        if message.startswith(f"{who}: "):
+            # The agent's taunt right under a round's banner gets its portrait.
+            return [speech(who, message[len(who) + 2:], portrait=opens_round and who == "agent")]
+    if kind == "challenge":
+        return [None, banner(f"▼ {message}", "red")]
+    if kind == "lesson":
+        return [None, banner(f"✎ {message}", "cyan", rule="─")]
+    if kind in ("held", "won"):
+        return [Line(f"✔ {message}", "bold green", plain=message)]
+    if kind in ("lost", "over", "brick"):
+        return [Line(f"✖ {message}", "bold red", plain=message)]
+    if kind == "spell":
+        return [Line(f"✧ {message}", "bold magenta", plain=message)]
+    return [Line(message, EVENT_STYLE.get(kind, ""))]
+
 
 @dataclass
 class Terminal:
     """Everything that ran on the world, with its output, newest last.
 
-    `lines` holds whole lines (text, style); they are wrapped to the pane's
-    width only when drawn, so the pane can change size. `offset` counts drawn
-    lines scrolled up from the bottom. While scrolled up, new output does not
-    move the view: it is counted in `unseen` and announced at the bottom.
+    `lines` holds logical lines (Line); they are wrapped to the pane's width
+    only when drawn, so the pane can change size. `offset` counts drawn rows
+    scrolled up from the bottom. While scrolled up, new output does not move
+    the view: it is counted in `unseen` and announced at the bottom.
+    Command output is shown exactly as the command printed it.
     """
 
     width: int = WIDTH
     rows: int = PANE_ROWS
     keep: int = 2000
-    lines: list[tuple[str, str]] = field(default_factory=list)
+    lines: list[Line] = field(default_factory=list)
     offset: int = 0
     unseen: int = 0
+    home: str = ""          # shown as ~ in the prompt
 
     def add(self, text: str, style: str = "") -> None:
-        new = [(clean(raw), style) for raw in text.split("\n")]
+        self.put(*(Line(clean(raw), style) for raw in text.split("\n")))
+
+    def put(self, *new: Line) -> None:
         self.lines.extend(new)
         del self.lines[:-self.keep]
         if self.offset:
             # Keep the reader's place: push the view up by what was added.
-            self.offset += sum(len(wrap(t, self.width)) for t, _ in new)
+            self.offset += sum(len(l.rows(self.width)) for l in new)
             self.unseen += len(new)
 
+    def gap(self) -> None:
+        """One empty row, unless the last one already is."""
+        if self.lines and self.lines[-1].text:
+            self.put(Line(""))
+
+    def echo(self, command: str, cwd: str = "") -> None:
+        """The player's command, after a prompt that shows the folder it ran in."""
+        prompt = f"{short_cwd(cwd, self.home)} $ " if cwd else "$ "
+        self.put(Line(command, PROMPT_STYLE["you"], (prompt,), "green", plain=f"$ {command}", hang=False))
+
     def command(self, line: LogLine) -> None:
-        self.add(f"{PROMPT[line.who]} {line.command}", PROMPT_STYLE[line.who])
+        if line.who == "you":
+            self.echo(line.command, line.cwd)
+        else:
+            self.add(f"{PROMPT[line.who]} {line.command}", PROMPT_STYLE[line.who])
         result = line.result
         if result is None:
             self.add("(the world did not answer)", "red")
@@ -298,8 +480,8 @@ class Terminal:
         if result.code != 0:
             self.add(f"(exit status {result.code})", "dark_orange")
 
-    def wrapped(self) -> list[tuple[str, str]]:
-        return [(piece, style) for text, style in self.lines for piece in wrap(text, self.width)]
+    def wrapped(self) -> list[Row]:
+        return [row for line in self.lines for row in line.rows(self.width)]
 
     def scroll(self, lines: int) -> None:
         """Positive scrolls down (toward newer), negative up (toward older)."""
@@ -313,12 +495,12 @@ class Terminal:
         self.offset = 0
         self.unseen = 0
 
-    def visible(self) -> list[tuple[str, str]]:
-        """The lines to draw. While scrolled up, the last row is the notice bar."""
-        all_lines = self.wrapped()
+    def visible(self) -> list[Row]:
+        """The rows to draw. While scrolled up, the last row is the notice bar."""
+        all_rows = self.wrapped()
         rows = self.rows - 1 if self.offset else self.rows
-        end = len(all_lines) - self.offset
-        return all_lines[max(0, end - rows): end]
+        end = len(all_rows) - self.offset
+        return all_rows[max(0, end - rows): end]
 
     def notice(self) -> str:
         if not self.offset:
@@ -358,8 +540,9 @@ class TerminalView(Widget):
         term.rows = max(3, self.size.height)
         text = Text(no_wrap=True, overflow="crop")
         rows = term.visible()
-        for i, (line, style) in enumerate(rows):
-            text.append(line, style=style)
+        for i, (_, segments) in enumerate(rows):
+            for piece, style in segments:
+                text.append(piece, style=style)
             if i < len(rows) - 1:
                 text.append("\n")
         notice = term.notice()
@@ -490,7 +673,8 @@ class FsckApp(App):
         self.report: Report | None = None
         self.monsters: list[Monster] = []
         self.player: Pos = (COLS // 2, ROWS // 2)
-        self.terminal = Terminal()
+        self.terminal = Terminal(home=ADVENTURE_HOME if adventure else "")
+        self._last_event = ""
         self.travel: list[tuple[str, str]] = []     # active after ls, until the next action
         self.typed: list[str] = []                  # commands typed in the command bar
         self._recall = 0
@@ -649,7 +833,12 @@ class FsckApp(App):
         await self._continue.wait()
 
     def _on_event(self, kind: str, message: str) -> None:
-        self.terminal.add(message, EVENT_STYLE.get(kind, ""))
+        for line in round_lines(kind, message, opens_round=self._last_event == "challenge"):
+            if line is None:
+                self.terminal.gap()
+            else:
+                self.terminal.put(line)
+        self._last_event = kind
         if kind == "crash":
             if self.blocking is None:
                 self._set_command_mode(False)
@@ -822,7 +1011,7 @@ class FsckApp(App):
         """Check a typed command against the rules, then run it in this room."""
         self._set_command_mode(False)
         if self.room is None:
-            self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
+            self.terminal.echo(text, self.room.path if self.room else "")
             self.terminal.add("The world has not loaded yet. Wait for the room to appear, then try again.", "dark_orange")
             self._redraw()
             return
@@ -840,7 +1029,7 @@ class FsckApp(App):
             if reason:
                 check = rules.refuse(reason, "kill")
         if not check.ok:
-            self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
+            self.terminal.echo(text, self.room.path if self.room else "")
             reason, *tries = refusal_lines(check.message)
             self.terminal.add(f"refused: {reason}", "dark_orange")
             for line in tries:
@@ -875,12 +1064,11 @@ class FsckApp(App):
         if kind == "goto":   # Init moves the player (into a lesson unit's folder)
             self.run_worker(self.cd(message), group="adventure-goto")
             return
-        if kind == "init":
-            self.terminal.add(f"Init: {message}", "bold gold1")
-        elif kind == "agent":
-            self.terminal.add(f"agent: {message}", "red")
-        else:
-            self.terminal.add(message, ADVENTURE_STYLE.get(kind, ""))
+        for line in adventure_lines(kind, message):
+            if line is None:
+                self.terminal.gap()
+            else:
+                self.terminal.put(line)
         self._redraw()
 
     async def _adventure_command(self, text: str) -> None:
@@ -888,7 +1076,7 @@ class FsckApp(App):
         self.travel = []
         check = rules.check_adventure(text, cwd=here)
         if not check.ok:
-            self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
+            self.terminal.echo(text, self.room.path if self.room else "")
             self.terminal.add(f"refused: {check.message}", "dark_orange")
             self._redraw()
             return
@@ -896,11 +1084,14 @@ class FsckApp(App):
             words = check.command.split()
             name = check.name
             if name == "cd":
-                await self.cd(text.split(maxsplit=1)[1].strip() if len(text.split()) > 1 else ADVENTURE_HOME)
+                arg = text.split(maxsplit=1)[1].strip() if len(text.split()) > 1 else "~"
+                if arg == "~" or arg.startswith("~/"):   # ~ is the adventurer's home, as in bash
+                    arg = ADVENTURE_HOME + arg[1:]
+                await self.cd(arg)
                 self.adventure.notice("command", text=text, output="", cmd=text, ok=True, code=0,
                                       cwd=self.room.path, moved=True)
                 return
-            self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
+            self.terminal.echo(text, self.room.path if self.room else "")
             if name in ("skip", "quest", "hint", "lesson", "start"):
                 self.adventure.notice(name)
             elif name == "coins":
@@ -936,7 +1127,7 @@ class FsckApp(App):
         if check.name == "cd":
             await self.cd(text.split(maxsplit=1)[1].strip() if len(text.split()) > 1 else "")
             return
-        self.terminal.add(f"$ {text}", PROMPT_STYLE["you"])
+        self.terminal.echo(text, self.room.path if self.room else "")
         if check.name == "skip":
             if self.engine is None or self.engine.lesson is None:
                 self.terminal.add("There is no lesson to skip right now.", "grey70")
@@ -1012,7 +1203,7 @@ class FsckApp(App):
         target = resolve(here, arg)
         reason = sealed_reason(target)
         if reason:
-            self.terminal.add(f"$ cd {arg}", PROMPT_STYLE["you"])
+            self.terminal.echo(f"cd {arg}", self.room.path if self.room else "")
             self.terminal.add(f"refused: {arg} is sealed. {reason}", "dark_orange")
             self._redraw()
             return
@@ -1129,17 +1320,18 @@ class FsckApp(App):
         t.append(f"LOAD {load if load is not None else '?'}\n")
         t.append("─" * w + "\n", style="grey37")
         vault = self.report.vault if self.report else None
-        t.append("VAULT /etc\n", style="gold1")
-        if vault is None:
-            t.append(" unreadable\n", style="red")
-        else:
-            lost = set(self.engine.state.lost_since_crash) if self.engine else set()
-            baseline = self.engine.baseline if self.engine else {}
-            for f in vault.files:
-                word, style = vault_status(f, baseline.get(f.name), f.name in lost)
-                t.append(f" {f.name:<8}")
-                t.append(f" {word}\n", style=style)
-        t.append("─" * w + "\n", style="grey37")
+        if not self._adventure_mode:   # adventure mode has no vault to defend
+            t.append("VAULT /etc\n", style="gold1")
+            if vault is None:
+                t.append(" unreadable\n", style="red")
+            else:
+                lost = set(self.engine.state.lost_since_crash) if self.engine else set()
+                baseline = self.engine.baseline if self.engine else {}
+                for f in vault.files:
+                    word, style = vault_status(f, baseline.get(f.name), f.name in lost)
+                    t.append(f" {f.name:<8}")
+                    t.append(f" {word}\n", style=style)
+            t.append("─" * w + "\n", style="grey37")
         room = self.room
         if room is not None:
             here = room.thing_at(self.player)
@@ -1151,4 +1343,16 @@ class FsckApp(App):
                 t.append(f"{len([d for d in room.doors if d.name != '..'])} doors  {len(room.things)} files\n")
                 hidden = f"+{len(room.unshown_doors)} rooms (ls)" if room.unshown_doors else ""
                 t.append(hidden + "\n")
+        try:
+            room_rows = self.query_one("#panel").size.height
+        except Exception:   # noqa: BLE001 - not mounted yet
+            room_rows = 0
+        if room_rows - t.plain.count("\n") < len(LEGEND) + 1:
+            return t   # the key is drawn only where it fits (not beside the room at 80x24)
+        t.append("─" * w + "\n", style="grey37")
+        for row in LEGEND:
+            for i, (glyph, key, word) in enumerate(row):
+                t.append(glyph, style=STYLE[key])
+                t.append(f" {word:<5} " if i == 0 else f" {word}", style="grey50")
+            t.append("\n")
         return t
