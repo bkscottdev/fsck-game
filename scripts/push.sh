@@ -18,12 +18,16 @@ prepare_world=true
 [[ ${1:-} == --no-world ]] && prepare_world=false
 
 # Every file git would track (committed or not), minus ignored ones.
-mapfile -t files < <(git ls-files --cached --others --exclude-standard)
-echo "==> copying ${#files[@]} files to $GAME:~/fsck"
+# (No mapfile: macOS ships bash 3.2, which lacks it.)
+count=$(git ls-files --cached --others --exclude-standard | wc -l | tr -d ' ')
+echo "==> copying $count files to $GAME:~/fsck"
 
 # Unpack into a fresh directory, keep the old virtualenv, then swap, so files
-# deleted here are deleted there too.
-tar -czf - "${files[@]}" | "${SPRITE_IN[@]}" -- bash -c '
+# deleted here are deleted there too. COPYFILE_DISABLE stops macOS tar adding
+# ._ metadata files.
+git ls-files -z --cached --others --exclude-standard \
+  | COPYFILE_DISABLE=1 tar --null -czf - -T - \
+  | "${SPRITE_IN[@]}" -- bash -c '
   set -e
   rm -rf ~/fsck.new && mkdir -p ~/fsck.new && tar -xzf - -C ~/fsck.new
   [ -d ~/fsck/.venv ] && mv ~/fsck/.venv ~/fsck.new/.venv

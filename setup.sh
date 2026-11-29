@@ -44,7 +44,7 @@ fi
 say "tools: git, curl, uv and sprite are installed"
 
 # 2. Log in to Fly.io (browser), unless already logged in
-if ! sprite org list 2>/dev/null | grep -qE '^\s*[0-9]+\.'; then
+if ! sprite org list 2>/dev/null | grep -qE '^[[:space:]]*[0-9]+\.'; then
   say "logging in to Fly.io: a browser window opens; approve the sprite CLI there"
   sprite login
 fi
